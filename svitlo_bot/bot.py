@@ -36,7 +36,6 @@ from .config import Config
 from .emoji import e
 from .schedule import (
     KYIV,
-    RULE,
     GroupSchedule,
     available_groups,
     due_notices,
@@ -63,15 +62,14 @@ MENU = ReplyKeyboardMarkup(
     [[BTN_NOW, BTN_TODAY], [BTN_TOMORROW, BTN_SETTINGS]], resize_keyboard=True
 )
 
-DESIGN_VERSION = "v4"
+DESIGN_VERSION = "v6"
 
 HELP = (
-    f"{e('bolt')} <b>Светлобот</b>\n"
-    f"<i>напоминания об отключениях · Киев</i>\n"
-    f"{RULE}\n"
-    "/now · /today · /tomorrow\n"
-    "/address · /group · /remind\n"
-    "/settings · /digest · /pause"
+    f"{e('bolt')}  <b>Светлобот</b>  {e('star')}\n"
+    f"<i>напоминания об отключениях · Киев</i>\n\n"
+    f"{e('live')} /now   {e('calendar')} /today   {e('calendar2')} /tomorrow\n"
+    f"{e('home')} /address   {e('swap')} /group   {e('bell')} /remind\n"
+    f"{e('gear')} /settings   {e('sunrise')} /digest   /pause"
 )
 
 COMMANDS = [
@@ -205,7 +203,7 @@ def settings_text(s: ChatSettings) -> str:
     off = "выкл"
     return (
         f"{e('gear')} <b>Настройки</b>\n"
-        f"🏠 {address}\n"
+        f"{e('home')} {address}\n"
         f"{e('bolt')} очередь <code>{escape(s.grp or '—')}</code>\n"
         f"{e('clock')} {fmt_leads(s.leads)}\n"
         f"{e('sparkles')} включение · <b>{on if s.notify_restore else off}</b>\n"
@@ -217,11 +215,11 @@ def settings_text(s: ChatSettings) -> str:
 def settings_keyboard(s: ChatSettings) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
-            [InlineKeyboardButton("🏠 Сменить адрес", callback_data="addr")],
+            [InlineKeyboardButton("Сменить адрес", callback_data="addr")],
             [
-                InlineKeyboardButton("🔕 Пауза" if s.enabled else "🔔 Включить", callback_data="t:enabled"),
+                InlineKeyboardButton("Пауза" if s.enabled else "Включить", callback_data="t:enabled"),
                 InlineKeyboardButton(
-                    "💡 Не сообщать о включении" if s.notify_restore else "💡 Сообщать о включении",
+                    "Без уведомл. о свете" if s.notify_restore else "Уведомлять о свете",
                     callback_data="t:restore",
                 ),
             ],
@@ -394,11 +392,11 @@ async def choose_house(message: Message, context: ContextTypes.DEFAULT_TYPE, str
         [InlineKeyboardButton(f"дом {h.name} → группа {g}", callback_data=f"hs:{street.id}:{h.id}")]
         for h, g in options
     ]
-    buttons.append([InlineKeyboardButton("✍️ Указать очередь вручную", callback_data="manual")])
+    buttons.append([InlineKeyboardButton("Указать очередь вручную", callback_data="manual")])
     text = (
-        f"Дома <b>{escape(house)}</b> на «{escape(street.name)}» нет в адресной базе YASNO.\n"
+        f"{e('warn')} Дома <b>{escape(house)}</b> на «{escape(street.name)}» нет в базе YASNO.\n"
         if options
-        else f"На «{escape(street.name)}» не нашёл дом <b>{escape(house)}</b>.\n"
+        else f"{e('cross')} На «{escape(street.name)}» не нашёл дом <b>{escape(house)}</b>.\n"
     )
     if options:
         text += (
@@ -429,12 +427,12 @@ async def save_address(
 
     text = (
         f"{e('check')} <b>Адрес</b> · {escape(street.name)}, <b>{escape(house_name)}</b>\n"
-        f"{e('bolt')} очередь <code>{escape(group)}</code>"
+        f"{e('bolt')} очередь <code>{escape(group)}</code> {e('star')}"
     )
     if gs:
         now = datetime.now(KYIV)
-        text += f"\n{RULE}\n{format_status_card(gs, now)}"
-    text += f"\n{e('clock')} {fmt_leads(s.leads)}"
+        text += f"\n\n{format_status_card(gs, now)}"
+    text += f"\n\n{e('clock')}  {fmt_leads(s.leads)}"
     await reply(message, text, reply_markup=MENU)
 
 

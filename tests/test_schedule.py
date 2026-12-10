@@ -77,7 +77,7 @@ def test_reminders_every_five_minutes_from_half_hour():
     assert len(late) == 1 and set(late[0].keys) == {
         f"off:2026-12-09T10:00:00+02:00:{lead}" for lead in DEFAULT_LEADS
     }
-    assert "4м" in format_notice(late[0], at(9, 56))
+    assert "4 мин" in format_notice(late[0], at(9, 56))
 
 
 def test_restore_notice_skips_open_ended_outage():
@@ -91,14 +91,15 @@ def test_restore_notice_skips_open_ended_outage():
 def test_format_day_and_now():
     gs = parse_group(raw_group(TODAY), "3.1")
     text = format_day(gs, at(12).date(), at(12))
-    assert "10:00–17:00" in text
+    assert "10:00 – 17:00" in text
     assert "сейчас" in text
-    assert "21:00–24:00" in text
-    assert "13ч 30м" in text
-    assert "█" in text and "◆" in text
-    assert "+1 прошло" in text  # morning slot hidden
-    assert "Света нет" in format_now(gs, at(12)) and "5ч" in format_now(gs, at(12))
-    assert "Свет есть" in format_now(gs, at(9)) and "1ч" in format_now(gs, at(9))
+    assert "21:00 – 24:00" in text
+    assert "13 ч 30 мин" in text
+    assert "█" not in text and "░" not in text
+    assert "blockquote" in text
+    assert "прошло слотов: 1" in text
+    assert "Света нет" in format_now(gs, at(12)) and "5 ч" in format_now(gs, at(12))
+    assert "Свет есть" in format_now(gs, at(9)) and "1 ч" in format_now(gs, at(9))
     assert "ещё не вышел" in format_day(gs, at(12).date() + timedelta(days=1), at(12))
 
 

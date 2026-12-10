@@ -80,7 +80,7 @@ def test_tick_sends_reminders_once(tmp_path, monkeypatch):
     freeze(monkeypatch, datetime(2026, 12, 9, 9, 31, tzinfo=KYIV))
     asyncio.run(bot.tick_job(context))
     asyncio.run(bot.tick_job(context))
-    assert len(fake_bot.sent) == 1 and "29м" in fake_bot.sent[0][1]
+    assert len(fake_bot.sent) == 1 and "29 мин" in fake_bot.sent[0][1]
     assert "Отключение" in fake_bot.sent[0][1]
 
     freeze(monkeypatch, datetime(2026, 12, 9, 17, 1, tzinfo=KYIV))

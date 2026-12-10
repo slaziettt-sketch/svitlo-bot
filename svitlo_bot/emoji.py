@@ -1,45 +1,55 @@
-"""Telegram Premium custom emoji helpers.
+"""Telegram Premium custom emoji — curated animated set for Светлобот.
 
-Requires the bot owner to have Telegram Premium (or a Fragment username).
-Falls back to ordinary Unicode emoji when USE_PREMIUM_EMOJI=0.
+Owner of the bot needs Telegram Premium. Set USE_PREMIUM_EMOJI=0 to fall back
+to plain Unicode.
 """
 
 from __future__ import annotations
 
 import os
 
-# custom_emoji_id -> fallback unicode (must match the sticker's emoji field when possible)
+# Prefer RestrictedEmoji / NewsEmoji / live packs — richest look in-chat.
 _IDS: dict[str, tuple[str, str]] = {
-    # status
-    "bolt": ("5431449001532594346", "⚡️"),
-    "bolt_alt": ("5219943216781995020", "⚡"),
+    # power / status
+    "bolt": ("5456140674028019486", "⚡️"),
+    "storm": ("5282731554135615450", "🌩"),
     "live": ("4927197721900614739", "🔴"),
-    "red": ("5411225014148014586", "🔴"),
     "green": ("5416081784641168838", "🟢"),
     "warn": ("5420323339723881652", "⚠️"),
     "warn_soft": ("5447644880824181073", "⚠️"),
     "siren": ("5395695537687123235", "🚨"),
-    "check": ("5427009714745517609", "✅"),
-    "sparkles": ("5472164874886846699", "✨"),
+    "boom": ("5469785308386041323", "💥"),
+    "zzz": ("5451959871257713464", "💤"),
     "fire": ("5420315771991497307", "🔥"),
+    # feedback
+    "check": ("5427009714745517609", "✅"),
+    "cross": ("5465665476971471368", "❌"),
+    "sparkles": ("5472164874886846699", "✨"),
+    "star": ("5458799228719472718", "🌟"),
     "idea": ("5472146462362048818", "💡"),
-    "bell": ("5458603043203327669", "🔔"),
-    # schedule / day
+    "like": ("5469770542288478598", "👍"),
+    # time / calendar
     "calendar": ("5967382867632722656", "📅"),
-    "calendar_alt": ("5413879192267805083", "🗓"),
+    "calendar2": ("5431897022456145283", "📆"),
     "clock": ("5413704112220949842", "⏰"),
     "hourglass": ("5451732530048802485", "⏳"),
     "sunrise": ("5469947168523558652", "☀️"),
     "moon": ("5377377257356537351", "🌙"),
     "new_moon": ("5188497854242495901", "🌑"),
     "full_moon": ("5188608638628929611", "🌕"),
-    # misc UI
+    # ui
     "gear": ("5341715473882955310", "⚙️"),
     "battery": ("5391118489824015979", "🔋"),
+    "bell": ("5242628160297641831", "🔔"),
     "announce": ("5771511103141975115", "📢"),
-    "plug": ("5845677551892042113", "⚡️"),  # closest energetic mark for power
-    "like": ("5469770542288478598", "👍"),
-    "swap": ("4970142833605345805", "🔀"),
+    "home": ("5465226866321268133", "🏠"),
+    "write": ("5470060791883374114", "✍️"),
+    "swap": ("5416117059207572332", "➡️"),
+    # aliases
+    "bolt_alt": ("5431449001532594346", "⚡️"),
+    "red": ("4927197721900614739", "🔴"),
+    "plug": ("5456140674028019486", "⚡️"),
+    "calendar_alt": ("5431897022456145283", "📆"),
 }
 
 
@@ -48,7 +58,6 @@ def premium_enabled() -> bool:
 
 
 def e(name: str) -> str:
-    """Return a premium <tg-emoji> tag or the unicode fallback."""
     eid, fallback = _IDS.get(name, ("", "•"))
     if not eid or not premium_enabled():
         return fallback
