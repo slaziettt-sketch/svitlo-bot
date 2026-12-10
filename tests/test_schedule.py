@@ -91,12 +91,14 @@ def test_restore_notice_skips_open_ended_outage():
 def test_format_day_and_now():
     gs = parse_group(raw_group(TODAY), "3.1")
     text = format_day(gs, at(12).date(), at(12))
-    assert "10:00–17:00 (7 ч) ← сейчас" in text
+    assert "10:00–17:00" in text
+    assert "сейчас без света" in text
     assert "21:00–24:00" in text
     assert "13 ч 30 мин" in text
-    assert "осталось 5 ч" in format_now(gs, at(12))
-    assert "через 1 ч" in format_now(gs, at(9))
-    assert "не опубликован" in format_day(gs, at(12).date() + timedelta(days=1), at(12))
+    assert "█" in text and "◆" in text
+    assert "Света нет" in format_now(gs, at(12)) and "5 ч" in format_now(gs, at(12))
+    assert "Свет есть" in format_now(gs, at(9)) and "1 ч" in format_now(gs, at(9))
+    assert "ещё не вышел" in format_day(gs, at(12).date() + timedelta(days=1), at(12))
 
 
 def test_signature_changes_when_slots_change():

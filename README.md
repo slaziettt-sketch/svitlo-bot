@@ -43,6 +43,36 @@ Telegram-бот, который сам следит за графиками от
 
 Скрипт сам создаст `.venv`, поставит зависимости и запустит бота. Окно не закрывайте — пока оно открыто, бот работает.
 
+## Бесплатный хостинг (Railway)
+
+Рекомендуемый вариант: **[Railway Free](https://railway.app)** — $0/мес, карта не нужна, $5 ресурсов каждый месяц.
+Этот бот постоянно опрашивает Telegram/YASNO, поэтому на Free он **не засыпает**. Когда $5 кончатся, сервис остановится до следующего месяца.
+
+### Пошагово
+
+1. Залейте код бота на **GitHub** (новый репозиторий → Upload files / `git push`).
+2. Зайдите на [railway.app](https://railway.app) → войдите через GitHub.
+3. **New Project** → **Deploy from GitHub repo** → выберите репозиторий с ботом.
+4. Откройте сервис → вкладка **Variables** → добавьте:
+
+| Variable | Значение |
+| --- | --- |
+| `TELEGRAM_BOT_TOKEN` | токен от @BotFather |
+| `ALLOWED_USER_IDS` | ваш Telegram id (желательно) |
+| `DB_PATH` | `/app/data/bot.db` |
+| `DEFAULT_ADDRESS` | `вул. Старосільська, 1У` |
+
+5. **Settings → Volumes** → New Volume → Mount Path: `/app/data`  
+   (чтобы настройки и очередь не пропали после перезапуска).
+6. Дождитесь Deploy → откройте **Logs**. Должно быть что-то вроде запуска polling.
+7. В Telegram напишите боту `/start`.
+
+Файл `railway.toml` и `Dockerfile` уже лежат в проекте — Railway подхватит их сам.
+
+**Не берите для этого бота как есть:** Render Free и Koyeb Free — засыпают без входящих запросов, а polling Telegram сам на сервер не стучится.
+
+Альтернатива «навсегда»: [Oracle Cloud Always Free](https://www.oracle.com/cloud/free/) — бесплатная VM, но сложнее настроить и при регистрации обычно нужна карта.
+
 ## Запуск
 
 1. Создайте бота у [@BotFather](https://t.me/BotFather) и получите токен.

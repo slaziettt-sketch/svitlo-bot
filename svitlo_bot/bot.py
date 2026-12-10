@@ -33,6 +33,7 @@ from telegram.ext import (
 
 from .address import find_houses, find_streets, parse_address
 from .config import Config
+from .emoji import e
 from .schedule import (
     KYIV,
     RULE,
@@ -62,10 +63,10 @@ MENU = ReplyKeyboardMarkup(
     [[BTN_NOW, BTN_TODAY], [BTN_TOMORROW, BTN_SETTINGS]], resize_keyboard=True
 )
 
-DESIGN_VERSION = "design-v2"
+DESIGN_VERSION = "design-v3-premium"
 
 HELP = (
-    f"✦  <b>Светлобот</b>  <i>{DESIGN_VERSION}</i>\n"
+    f"{e('bolt')}  <b>Светлобот</b>  <i>{DESIGN_VERSION}</i>\n"
     f"<i>умные напоминания об отключениях в Киеве</i>\n"
     f"{RULE}\n"
     "Слежу за графиками YASNO / ДТЭК и предупреждаю заранее — "
@@ -214,15 +215,15 @@ def settings_text(s: ChatSettings) -> str:
     on = "вкл"
     off = "выкл"
     return (
-        f"⚙️  <b>Настройки</b>\n"
+        f"{e('gear')}  <b>Настройки</b>\n"
         f"<i>ваш профиль Светлобота</i>\n"
         f"{RULE}\n"
         f"🏠  <b>Адрес</b>\n{address}\n\n"
-        f"🔌  <b>Очередь</b>\n<code>{escape(s.grp or '—')}</code>\n\n"
-        f"⏰  <b>Напоминания</b>\n{fmt_leads(s.leads)}\n\n"
-        f"✨  Включение света · <b>{on if s.notify_restore else off}</b>\n"
-        f"🌅  Утренняя сводка · <b>{s.digest_time or off}</b>\n"
-        f"🔔  Уведомления · <b>{'активны' if s.enabled else 'на паузе'}</b>"
+        f"{e('bolt')}  <b>Очередь</b>\n<code>{escape(s.grp or '—')}</code>\n\n"
+        f"{e('clock')}  <b>Напоминания</b>\n{fmt_leads(s.leads)}\n\n"
+        f"{e('sparkles')}  Включение света · <b>{on if s.notify_restore else off}</b>\n"
+        f"{e('sunrise')}  Утренняя сводка · <b>{s.digest_time or off}</b>\n"
+        f"{e('bell')}  Уведомления · <b>{'активны' if s.enabled else 'на паузе'}</b>"
     )
 
 
