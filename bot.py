@@ -62,8 +62,10 @@ MENU = ReplyKeyboardMarkup(
     [[BTN_NOW, BTN_TODAY], [BTN_TOMORROW, BTN_SETTINGS]], resize_keyboard=True
 )
 
+DESIGN_VERSION = "design-v2"
+
 HELP = (
-    f"✦  <b>Светлобот</b>\n"
+    f"✦  <b>Светлобот</b>  <i>{DESIGN_VERSION}</i>\n"
     f"<i>умные напоминания об отключениях в Киеве</i>\n"
     f"{RULE}\n"
     "Слежу за графиками YASNO / ДТЭК и предупреждаю заранее — "
@@ -174,6 +176,7 @@ async def cmd_now(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     now = datetime.now(KYIV)
     text = format_status_card(gs, now) + stale_note(svc(context))
+    text += f"\n\n<i>{DESIGN_VERSION}</i>"
     await reply(update.effective_message, text, reply_markup=MENU)
 
 
