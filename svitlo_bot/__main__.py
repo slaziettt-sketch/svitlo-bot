@@ -65,28 +65,68 @@ async def run_bot_and_web(config: Config) -> None:
     from .bot import build_application
     from .webapp import create_web_app
 
+    log = logging.getLogger("svitlo_bot")
     application = build_application(config)
     services = application.bot_data["svc"]
     web = create_web_app(services)
 
     host = "0.0.0.0"
     port = config.port
-    uv_config = uvicorn.Config(web, host=host, port=port, log_level="info", access_log=False)
+    # Don't install uvicorn signal handlers — they race with PTB and can stop the process early.
+    uv_config = uvicorn.Config(
+        web,
+        host=host,
+        port=port,
+        log_level="info",
+        access_log=False,
+    )
     server = uvicorn.Server(uv_config)
+    server.install_signal_handlers = False
 
-    log = logging.getLogger("svitlo_bot")
     await application.initialize()
     await application.start()
     assert application.updater is not None
-    await application.updater.start_polling(allowed_updates=["message", "callback_query"])
-    log.info("HTTP Mini App on http://%s:%s  webapp_url=%s", host, port, config.webapp_url or "(не задан)")
+
+    async def poll() -> None:
+        await application.updater.start_polling(
+            allowed_updates=["message", "callback_query"],
+            drop_pending_updates=True,
+        )
+        # Keep the task alive while the updater runs.
+        while application.updater.running:
+            await asyncio.sleep(3600)
+
+    log.info(
+        "Starting HTTP Mini App on %s:%s  webapp_url=%s",
+        host,
+        port,
+        config.webapp_url or "(не задан — бот всё равно работает)",
+    )
+    poll_task = asyncio.create_task(poll(), name="telegram-polling")
+    server_task = asyncio.create_task(server.serve(), name="webapp-http")
     try:
-        await server.serve()
+        done, pending = await asyncio.wait(
+            {poll_task, server_task},
+            return_when=asyncio.FIRST_EXCEPTION,
+        )
+        for task in done:
+            exc = task.exception()
+            if exc is not None:
+                log.exception("Background task crashed: %s", task.get_name(), exc_info=exc)
+                raise exc
     finally:
+        server.should_exit = True
         if application.updater.running:
             await application.updater.stop()
         await application.stop()
         await application.shutdown()
+        for task in (poll_task, server_task):
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
 
 
 def main() -> None:

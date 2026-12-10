@@ -703,16 +703,23 @@ def build_application(config: Config) -> Application:
     services = Services(config, Storage(config.db_path), YasnoClient(config.region_id, config.dso_id))
 
     async def post_init(app: Application) -> None:
-        await app.bot.set_my_commands(COMMANDS)
+        # Never let menu/commands setup kill the whole process — bot must keep polling.
+        try:
+            await app.bot.set_my_commands(COMMANDS)
+        except TelegramError:
+            log.exception("set_my_commands failed")
         info = webapp_info(config)
-        if info is not None:
-            await app.bot.set_chat_menu_button(
-                menu_button=MenuButtonWebApp(text="График", web_app=info)
-            )
-            log.info("Mini App menu button -> %s", config.webapp_url)
-        else:
-            await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
-            log.warning("WEBAPP_URL не задан — Mini App кнопка меню отключена")
+        try:
+            if info is not None:
+                await app.bot.set_chat_menu_button(
+                    menu_button=MenuButtonWebApp(text="График", web_app=info)
+                )
+                log.info("Mini App menu button -> %s", config.webapp_url)
+            else:
+                await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+                log.warning("WEBAPP_URL не задан (нужен https://…) — Mini App кнопка меню отключена")
+        except TelegramError:
+            log.exception("set_chat_menu_button failed (проверьте WEBAPP_URL)")
         await refresh(services, force=True)
 
     async def post_shutdown(app: Application) -> None:
