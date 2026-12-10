@@ -1,0 +1,662 @@
+"""Telegram bot: commands, address setup and background jobs."""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from html import escape
+from typing import Any
+
+from telegram import (
+    BotCommand,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    ReplyKeyboardMarkup,
+    Update,
+)
+from telegram.constants import ParseMode
+from telegram.error import Forbidden, TelegramError
+from telegram.ext import (
+    Application,
+    ApplicationBuilder,
+    ApplicationHandlerStop,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    TypeHandler,
+    filters,
+)
+
+from .address import find_houses, find_streets, parse_address
+from .config import Config
+from .schedule import (
+    KYIV,
+    GroupSchedule,
+    available_groups,
+    due_notices,
+    format_day,
+    format_notice,
+    format_now,
+    outages,
+    parse_group,
+)
+from .storage import ChatSettings, Storage
+from .yasno import Street, YasnoClient, YasnoError
+
+log = logging.getLogger(__name__)
+
+BTN_NOW = "⚡ Сейчас"
+BTN_TODAY = "📅 Сегодня"
+BTN_TOMORROW = "📆 Завтра"
+BTN_SETTINGS = "⚙️ Настройки"
+MENU = ReplyKeyboardMarkup(
+    [[BTN_NOW, BTN_TODAY], [BTN_TOMORROW, BTN_SETTINGS]], resize_keyboard=True
+)
+
+HELP = (
+    "Я слежу за графиками отключений света в Киеве (данные YASNO / ДТЭК Киевские электросети) "
+    "и заранее предупреждаю об отключениях.\n\n"
+    "<b>Команды</b>\n"
+    "/now — есть ли сейчас свет и когда следующее отключение\n"
+    "/today, /tomorrow — график на сегодня / завтра\n"
+    "/address <i>улица дом</i> — сменить адрес (очередь определю сам)\n"
+    "/group <i>3.1</i> — задать очередь вручную\n"
+    "/remind <i>30 25 20 15 10 5</i> — за сколько минут предупреждать (/remind off — не предупреждать)\n"
+    "/restore on|off — сообщать, когда свет должен вернуться\n"
+    "/digest <i>08:00</i> | off — утренняя сводка на день\n"
+    "/pause, /resume — выключить / включить уведомления\n"
+    "/settings — текущие настройки\n\n"
+    "Сам проверяю график каждые несколько минут, присылаю обновления графика, "
+    "график на завтра, как только его опубликуют, и сообщаю, если ваша очередь сменилась."
+)
+
+COMMANDS = [
+    BotCommand("now", "Есть ли свет сейчас и когда отключат"),
+    BotCommand("today", "График на сегодня"),
+    BotCommand("tomorrow", "График на завтра"),
+    BotCommand("address", "Сменить адрес"),
+    BotCommand("group", "Задать очередь вручную"),
+    BotCommand("remind", "За сколько минут предупреждать"),
+    BotCommand("settings", "Настройки"),
+    BotCommand("help", "Помощь"),
+]
+
+GROUP_RECHECK = timedelta(hours=6)
+
+
+@dataclass
+class Services:
+    config: Config
+    storage: Storage
+    yasno: YasnoClient
+    raw: dict[str, Any] | None = None
+    fetched_at: datetime | None = None
+
+
+def svc(context: ContextTypes.DEFAULT_TYPE) -> Services:
+    return context.application.bot_data["svc"]
+
+
+async def refresh(services: Services, force: bool = False) -> dict[str, Any] | None:
+    max_age = timedelta(seconds=services.config.poll_interval)
+    fresh = services.fetched_at and datetime.now(KYIV) - services.fetched_at < max_age
+    if services.raw is not None and fresh and not force:
+        return services.raw
+    try:
+        services.raw = await services.yasno.planned_outages()
+        services.fetched_at = datetime.now(KYIV)
+    except YasnoError:
+        log.exception("Could not refresh the schedule")
+    return services.raw
+
+
+def stale_note(services: Services) -> str:
+    if services.fetched_at is None:
+        return ""
+    age = datetime.now(KYIV) - services.fetched_at
+    if age < timedelta(minutes=30):
+        return ""
+    return f"\n\n<i>⚠️ YASNO не отвечает, показываю данные от {services.fetched_at:%d.%m %H:%M}.</i>"
+
+
+async def reply(message: Message, text: str, **kwargs: Any) -> Message:
+    kwargs.setdefault("parse_mode", ParseMode.HTML)
+    kwargs.setdefault("disable_web_page_preview", True)
+    return await message.reply_text(text, **kwargs)
+
+
+# --- access control ------------------------------------------------------------------------
+
+
+async def gate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    allowed = svc(context).config.allowed_user_ids
+    user = update.effective_user
+    if allowed and (user is None or user.id not in allowed):
+        raise ApplicationHandlerStop
+
+
+# --- schedule views ------------------------------------------------------------------------
+
+
+async def load_group(update: Update, context: ContextTypes.DEFAULT_TYPE) -> GroupSchedule | None:
+    services = svc(context)
+    s = services.storage.get(update.effective_chat.id)
+    if not s.grp:
+        await reply(update.effective_message, "Сначала укажите адрес: /address <i>улица дом</i>", reply_markup=MENU)
+        return None
+    raw = await refresh(services)
+    if raw is None:
+        await reply(update.effective_message, "😕 Не удалось получить график от YASNO. Попробуйте чуть позже.")
+        return None
+    gs = parse_group(raw, s.grp)
+    if gs is None:
+        await reply(
+            update.effective_message,
+            f"В текущем графике нет группы {escape(s.grp)}. Проверьте адрес (/address) или очередь (/group).",
+        )
+    return gs
+
+
+async def cmd_now(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    gs = await load_group(update, context)
+    if gs is None:
+        return
+    now = datetime.now(KYIV)
+    text = f"🔌 Группа <b>{escape(gs.group)}</b>\n{format_now(gs, now)}\n\n{format_day(gs, now.date(), now)}"
+    await reply(update.effective_message, text + stale_note(svc(context)), reply_markup=MENU)
+
+
+async def cmd_today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    gs = await load_group(update, context)
+    if gs is not None:
+        now = datetime.now(KYIV)
+        await reply(update.effective_message, format_day(gs, now.date(), now) + stale_note(svc(context)), reply_markup=MENU)
+
+
+async def cmd_tomorrow(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    gs = await load_group(update, context)
+    if gs is not None:
+        now = datetime.now(KYIV)
+        text = format_day(gs, now.date() + timedelta(days=1), now)
+        await reply(update.effective_message, text + stale_note(svc(context)), reply_markup=MENU)
+
+
+# --- settings ------------------------------------------------------------------------------
+
+
+def fmt_leads(leads: list[int]) -> str:
+    if not leads:
+        return "не напоминать"
+    parts = [str(x) for x in sorted(leads, reverse=True)]
+    joined = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " и " + parts[-1]
+    return f"за {joined} мин до отключения"
+
+
+def settings_text(s: ChatSettings) -> str:
+    if s.house_id is None and s.grp:
+        address = "очередь задана вручную"
+    else:
+        address = escape(s.address or "не указан")
+    return (
+        "⚙️ <b>Настройки</b>\n"
+        f"🏠 Адрес: {address}\n"
+        f"🔌 Очередь (группа): <b>{escape(s.grp or 'не определена')}</b>\n"
+        f"⏰ Напоминания: {fmt_leads(s.leads)}\n"
+        f"💡 Сообщать о включении: {'да' if s.notify_restore else 'нет'}\n"
+        f"🌅 Утренняя сводка: {s.digest_time or 'выключена'}\n"
+        f"🔔 Уведомления: {'включены' if s.enabled else 'на паузе'}"
+    )
+
+
+def settings_keyboard(s: ChatSettings) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [InlineKeyboardButton("🏠 Сменить адрес", callback_data="addr")],
+            [
+                InlineKeyboardButton("🔕 Пауза" if s.enabled else "🔔 Включить", callback_data="t:enabled"),
+                InlineKeyboardButton(
+                    "💡 Не сообщать о включении" if s.notify_restore else "💡 Сообщать о включении",
+                    callback_data="t:restore",
+                ),
+            ],
+        ]
+    )
+
+
+async def cmd_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    s = svc(context).storage.get(update.effective_chat.id)
+    await reply(update.effective_message, settings_text(s), reply_markup=settings_keyboard(s))
+
+
+async def cmd_remind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    storage = svc(context).storage
+    s = storage.get(update.effective_chat.id)
+    args = context.args or []
+    if args and args[0].lower() in {"off", "нет", "выкл"}:
+        s.leads = []
+    else:
+        try:
+            leads = sorted({int(a) for a in re.findall(r"\d+", " ".join(args))}, reverse=True)
+        except ValueError:
+            leads = []
+        if not leads or any(x < 1 or x > 24 * 60 for x in leads):
+            await reply(
+                update.effective_message,
+                f"Сейчас: {fmt_leads(s.leads)}.\n"
+                "Пример: /remind 30 25 20 15 10 5 (минуты, от 1 до 1440) или /remind off",
+            )
+            return
+        s.leads = leads[:12]
+    storage.save(s)
+    await reply(update.effective_message, f"✅ Напоминания: {fmt_leads(s.leads)}.")
+
+
+async def cmd_restore(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    storage = svc(context).storage
+    s = storage.get(update.effective_chat.id)
+    arg = (context.args or [""])[0].lower()
+    if arg in {"on", "да", "вкл"}:
+        s.notify_restore = True
+    elif arg in {"off", "нет", "выкл"}:
+        s.notify_restore = False
+    else:
+        s.notify_restore = not s.notify_restore
+    storage.save(s)
+    state = "буду" if s.notify_restore else "не буду"
+    await reply(update.effective_message, f"✅ {state.capitalize()} сообщать, когда по графику должен вернуться свет.")
+
+
+async def cmd_digest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    storage = svc(context).storage
+    s = storage.get(update.effective_chat.id)
+    arg = (context.args or [""])[0].lower()
+    if arg in {"off", "нет", "выкл"}:
+        s.digest_time = None
+    else:
+        m = re.fullmatch(r"(\d{1,2})[:.](\d{2})", arg)
+        if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+            await reply(update.effective_message, "Пример: /digest 08:00 или /digest off")
+            return
+        s.digest_time = f"{int(m.group(1)):02d}:{m.group(2)}"
+    storage.save(s)
+    text = f"✅ Утренняя сводка в {s.digest_time}." if s.digest_time else "✅ Утренняя сводка выключена."
+    await reply(update.effective_message, text)
+
+
+async def set_enabled(update: Update, context: ContextTypes.DEFAULT_TYPE, enabled: bool) -> None:
+    storage = svc(context).storage
+    s = storage.get(update.effective_chat.id)
+    s.enabled = enabled
+    storage.save(s)
+    text = "🔔 Уведомления включены." if enabled else "🔕 Уведомления на паузе. /resume — включить снова."
+    await reply(update.effective_message, text)
+
+
+async def cmd_pause(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await set_enabled(update, context, False)
+
+
+async def cmd_resume(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await set_enabled(update, context, True)
+
+
+async def cmd_group(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    services = svc(context)
+    s = services.storage.get(update.effective_chat.id)
+    raw = await refresh(services)
+    groups = available_groups(raw) if raw else []
+    arg = (context.args or [""])[0].replace(",", ".").strip()
+    if arg and "." not in arg:
+        arg = f"{arg}.1"
+    if not arg or (groups and arg not in groups):
+        listed = ", ".join(groups) if groups else "нет данных"
+        await reply(
+            update.effective_message,
+            f"Текущая очередь: <b>{escape(s.grp or 'не задана')}</b>.\n"
+            f"Пример: /group 3.1\nДоступные группы: {listed}",
+        )
+        return
+    gs = parse_group(raw, arg) if raw else None
+    s.grp = arg
+    s.house_id = None
+    s.day_sigs = gs.signatures() if gs else {}
+    services.storage.save(s)
+    await reply(update.effective_message, f"✅ Очередь установлена вручную: <b>{escape(arg)}</b>.", reply_markup=MENU)
+    await cmd_now(update, context)
+
+
+# --- address setup -------------------------------------------------------------------------
+
+
+async def cmd_address(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    text = " ".join(context.args or [])
+    if text:
+        await setup_address(update.effective_message, context, text)
+        return
+    context.user_data["awaiting_address"] = True
+    await reply(
+        update.effective_message,
+        "Напишите адрес: улица и номер дома, например <i>Старосільська 1У</i> "
+        "или <i>ул. Старосельская, 1У</i>.",
+    )
+
+
+async def setup_address(message: Message, context: ContextTypes.DEFAULT_TYPE, text: str) -> None:
+    context.user_data.pop("awaiting_address", None)
+    parsed = parse_address(text)
+    if parsed is None:
+        await reply(message, "Не понял адрес 🤔 Напишите улицу и дом, например: <i>Старосільська 1У</i>")
+        return
+    yasno = svc(context).yasno
+    try:
+        streets = await find_streets(yasno, parsed.street, parsed.kind)
+    except YasnoError:
+        await reply(message, "😕 YASNO сейчас не отвечает. Попробуйте ещё раз через пару минут.")
+        return
+    if not streets:
+        await reply(
+            message,
+            f"Не нашёл улицу «{escape(parsed.street)}» в Киеве. Попробуйте написать по-украински, "
+            "как в YASNO, например <i>Старосільська</i>.",
+        )
+        return
+    if len(streets) > 1:
+        context.user_data["pending_house"] = parsed.house
+        context.user_data["streets"] = {s.id: s.name for s in streets}
+        buttons = [[InlineKeyboardButton(s.name, callback_data=f"st:{s.id}")] for s in streets[:10]]
+        await reply(message, "Нашёл несколько улиц, выберите вашу:", reply_markup=InlineKeyboardMarkup(buttons))
+        return
+    await choose_house(message, context, streets[0], parsed.house)
+
+
+async def choose_house(message: Message, context: ContextTypes.DEFAULT_TYPE, street: Street, house: str) -> None:
+    yasno = svc(context).yasno
+    try:
+        match = await find_houses(yasno, street.id, house)
+        if match.exact:
+            group = await yasno.get_group(street.id, match.exact.id)
+            await save_address(message, context, street, match.exact.id, match.exact.name, group)
+            return
+        options = [(h, await yasno.get_group(street.id, h.id)) for h in match.candidates]
+    except YasnoError:
+        await reply(message, "😕 YASNO сейчас не отвечает. Попробуйте ещё раз через пару минут.")
+        return
+
+    context.user_data["street_names"] = {street.id: street.name}
+    context.user_data["houses"] = {h.id: h.name for h, _ in options}
+    buttons = [
+        [InlineKeyboardButton(f"дом {h.name} → группа {g}", callback_data=f"hs:{street.id}:{h.id}")]
+        for h, g in options
+    ]
+    buttons.append([InlineKeyboardButton("✍️ Указать очередь вручную", callback_data="manual")])
+    text = (
+        f"Дома <b>{escape(house)}</b> на «{escape(street.name)}» нет в адресной базе YASNO.\n"
+        if options
+        else f"На «{escape(street.name)}» не нашёл дом <b>{escape(house)}</b>.\n"
+    )
+    if options:
+        text += (
+            "Выберите ближайший дом — у соседних корпусов очередь часто совпадает, но не всегда. "
+            "Точную очередь можно проверить в приложении YASNO или на сайте ДТЭК КЭМ "
+            "(dtek-kem.com.ua/ua/shutdowns), а затем задать её командой /group."
+        )
+    await reply(message, text, reply_markup=InlineKeyboardMarkup(buttons))
+
+
+async def save_address(
+    message: Message,
+    context: ContextTypes.DEFAULT_TYPE,
+    street: Street,
+    house_id: int,
+    house_name: str,
+    group: str,
+) -> None:
+    services = svc(context)
+    s = services.storage.get(message.chat_id)
+    s.street_id, s.street_name = street.id, street.name
+    s.house_id, s.house_name = house_id, house_name
+    s.grp = group
+    raw = await refresh(services)
+    gs = parse_group(raw, group) if raw else None
+    s.day_sigs = gs.signatures() if gs else {}
+    services.storage.save(s)
+
+    text = f"✅ Адрес: <b>{escape(street.name)}, {escape(house_name)}</b>\n🔌 Ваша очередь: <b>{escape(group)}</b>"
+    if gs:
+        now = datetime.now(KYIV)
+        text += f"\n\n{format_now(gs, now)}\n\n{format_day(gs, now.date(), now)}"
+    text += f"\n\n⏰ Напоминания: {fmt_leads(s.leads)}. Изменить: /remind"
+    await reply(message, text, reply_markup=MENU)
+
+
+async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    await query.answer()
+    data = query.data or ""
+    message = query.message
+    services = svc(context)
+
+    if data == "addr":
+        context.user_data["awaiting_address"] = True
+        await reply(message, "Напишите новый адрес: улица и дом, например <i>Старосільська 1У</i>.")
+    elif data == "manual":
+        await reply(
+            message,
+            "Узнайте свою очередь в приложении YASNO или на сайте ДТЭК КЭМ "
+            "(dtek-kem.com.ua/ua/shutdowns) и отправьте её командой, например: /group 3.1",
+        )
+    elif data.startswith("t:"):
+        s = services.storage.get(message.chat_id)
+        if data == "t:enabled":
+            s.enabled = not s.enabled
+        elif data == "t:restore":
+            s.notify_restore = not s.notify_restore
+        services.storage.save(s)
+        await query.edit_message_text(settings_text(s), parse_mode=ParseMode.HTML, reply_markup=settings_keyboard(s))
+    elif data.startswith("st:"):
+        street_id = int(data.split(":")[1])
+        house = context.user_data.get("pending_house")
+        name = context.user_data.get("streets", {}).get(street_id)
+        if not house or not name:
+            await reply(message, "Напишите адрес ещё раз: /address <i>улица дом</i>")
+            return
+        await choose_house(message, context, Street(street_id, name), house)
+    elif data.startswith("hs:"):
+        _, street_id, house_id = data.split(":")
+        street_name = context.user_data.get("street_names", {}).get(int(street_id), "улица")
+        house_name = context.user_data.get("houses", {}).get(int(house_id), "?")
+        try:
+            group = await services.yasno.get_group(int(street_id), int(house_id))
+        except YasnoError:
+            await reply(message, "😕 YASNO сейчас не отвечает. Попробуйте ещё раз через пару минут.")
+            return
+        await save_address(message, context, Street(int(street_id), street_name), int(house_id), house_name, group)
+
+
+# --- start / help / text -------------------------------------------------------------------
+
+
+async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    services = svc(context)
+    s = services.storage.get(update.effective_chat.id)
+    services.storage.save(s)
+    await reply(update.effective_message, "👋 Привет! " + HELP, reply_markup=MENU)
+    if s.grp:
+        await cmd_now(update, context)
+        return
+    default = services.config.default_address
+    await reply(update.effective_message, f"🔎 Определяю очередь для адреса <b>{escape(default)}</b>…")
+    await setup_address(update.effective_message, context, default)
+
+
+async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await reply(update.effective_message, HELP, reply_markup=MENU)
+
+
+async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    text = (update.effective_message.text or "").strip()
+    routes = {BTN_NOW: cmd_now, BTN_TODAY: cmd_today, BTN_TOMORROW: cmd_tomorrow, BTN_SETTINGS: cmd_settings}
+    if text in routes:
+        await routes[text](update, context)
+    elif context.user_data.get("awaiting_address") or parse_address(text):
+        await setup_address(update.effective_message, context, text)
+    else:
+        await reply(update.effective_message, "Не понял 🙂 Нажмите кнопку ниже или /help.", reply_markup=MENU)
+
+
+# --- background jobs -----------------------------------------------------------------------
+
+
+async def send(context: ContextTypes.DEFAULT_TYPE, s: ChatSettings, text: str) -> None:
+    try:
+        await context.bot.send_message(s.chat_id, text, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+    except Forbidden:
+        log.info("Chat %s blocked the bot, pausing notifications", s.chat_id)
+        s.enabled = False
+        svc(context).storage.save(s)
+    except TelegramError:
+        log.exception("Failed to send a message to %s", s.chat_id)
+
+
+async def poll_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    services = svc(context)
+    raw = await refresh(services, force=True)
+    if raw is None:
+        return
+    now = datetime.now(KYIV)
+    for s in services.storage.all():
+        if not s.grp:
+            continue
+        gs = parse_group(raw, s.grp)
+        if gs is None:
+            continue
+        new = gs.signatures()
+        old = s.day_sigs
+        changed = []
+        if old:
+            for d in gs.days:
+                key = d.day.isoformat()
+                if key in old and old[key] != new[key]:
+                    changed.append((d, old[key]))
+                elif key not in old and d.published:
+                    changed.append((d, ""))
+        s.day_sigs = new
+        services.storage.save(s)
+        if not changed or not s.enabled:
+            continue
+        parts = []
+        for d, before in changed:
+            was_waiting = before == "" or before.startswith("WaitingForSchedule|")
+            title = "📢 Опубликован график" if was_waiting and d.published else "🔄 Изменился график"
+            parts.append(f"{title}\n{format_day(gs, d.day, now)}")
+        await send(context, s, "\n\n".join(parts))
+
+
+async def tick_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    services = svc(context)
+    raw = services.raw
+    if raw is None:
+        return
+    now = datetime.now(KYIV)
+    for s in services.storage.all():
+        if not s.grp or not s.enabled:
+            continue
+        gs = parse_group(raw, s.grp)
+        if gs is None:
+            continue
+        sent = services.storage.sent_keys(s.chat_id)
+        for notice in due_notices(outages(gs), s.leads, now, sent, s.notify_restore):
+            services.storage.mark_sent(s.chat_id, notice.keys)
+            await send(context, s, format_notice(notice, now))
+        if s.digest_time:
+            hh, mm = map(int, s.digest_time.split(":"))
+            at = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+            key = f"digest:{now.date().isoformat()}"
+            if at <= now < at + timedelta(minutes=30) and key not in sent:
+                services.storage.mark_sent(s.chat_id, [key])
+                text = f"🌅 Доброе утро! Группа <b>{escape(gs.group)}</b>\n{format_now(gs, now)}\n\n"
+                text += format_day(gs, now.date(), now)
+                tomorrow = gs.day(now.date() + timedelta(days=1))
+                if tomorrow and tomorrow.published:
+                    text += "\n\n" + format_day(gs, tomorrow.day, now)
+                await send(context, s, text)
+
+
+async def group_check_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    services = svc(context)
+    services.storage.purge_sent()
+    for s in services.storage.all():
+        if s.street_id is None or s.house_id is None:
+            continue
+        try:
+            group = await services.yasno.get_group(s.street_id, s.house_id)
+        except YasnoError:
+            return
+        if group == s.grp:
+            continue
+        old = s.grp
+        s.grp = group
+        gs = parse_group(services.raw, group) if services.raw else None
+        s.day_sigs = gs.signatures() if gs else {}
+        services.storage.save(s)
+        text = f"🔀 Ваша очередь изменилась: <b>{escape(old or '—')}</b> → <b>{escape(group)}</b>"
+        if gs:
+            now = datetime.now(KYIV)
+            text += "\n\n" + format_day(gs, now.date(), now)
+        if s.enabled:
+            await send(context, s, text)
+
+
+# --- wiring --------------------------------------------------------------------------------
+
+
+async def on_error(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    log.exception("Unhandled error", exc_info=context.error)
+
+
+def build_application(config: Config) -> Application:
+    if not config.token:
+        raise SystemExit(
+            "Не задан TELEGRAM_BOT_TOKEN. Создайте бота у @BotFather и положите токен в .env "
+            "(см. .env.example). Проверить график без Telegram: python -m svitlo_bot check"
+        )
+    services = Services(config, Storage(config.db_path), YasnoClient(config.region_id, config.dso_id))
+
+    async def post_init(app: Application) -> None:
+        await app.bot.set_my_commands(COMMANDS)
+        await refresh(services, force=True)
+
+    async def post_shutdown(app: Application) -> None:
+        await services.yasno.aclose()
+        services.storage.close()
+
+    app = (
+        ApplicationBuilder()
+        .token(config.token)
+        .post_init(post_init)
+        .post_shutdown(post_shutdown)
+        .build()
+    )
+    app.bot_data["svc"] = services
+
+    app.add_handler(TypeHandler(Update, gate), group=-1)
+    for name, handler in {
+        "start": cmd_start, "help": cmd_help, "now": cmd_now, "today": cmd_today,
+        "tomorrow": cmd_tomorrow, "address": cmd_address, "group": cmd_group,
+        "remind": cmd_remind, "restore": cmd_restore, "digest": cmd_digest,
+        "pause": cmd_pause, "resume": cmd_resume, "settings": cmd_settings,
+    }.items():
+        app.add_handler(CommandHandler(name, handler))
+    app.add_handler(CallbackQueryHandler(on_callback))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
+    app.add_error_handler(on_error)
+
+    jobs = app.job_queue
+    jobs.run_repeating(poll_job, interval=config.poll_interval, first=10, name="poll")
+    jobs.run_repeating(tick_job, interval=30, first=15, name="tick")
+    jobs.run_repeating(group_check_job, interval=GROUP_RECHECK, first=120, name="group-check")
+    return app

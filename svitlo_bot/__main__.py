@@ -1,0 +1,84 @@
+"""Entry point.
+
+    python -m svitlo_bot                 # run the Telegram bot
+    python -m svitlo_bot check [адрес]   # print the queue and schedule to the console, no token needed
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import re
+from datetime import datetime, timedelta
+
+from .address import find_houses, find_streets, parse_address
+from .config import Config
+from .schedule import KYIV, format_day, format_now, parse_group
+from .yasno import YasnoClient
+
+
+def plain(html: str) -> str:
+    return re.sub(r"<[^>]+>", "", html)
+
+
+async def check(config: Config, address: str) -> int:
+    client = YasnoClient(config.region_id, config.dso_id)
+    try:
+        parsed = parse_address(address)
+        if parsed is None:
+            print(f"Не понял адрес: {address!r}")
+            return 1
+        streets = await find_streets(client, parsed.street, parsed.kind)
+        if not streets:
+            print(f"Улица «{parsed.street}» не найдена в базе YASNO")
+            return 1
+        street = streets[0]
+        if len(streets) > 1:
+            print("Найдено несколько улиц, беру первую:", ", ".join(s.name for s in streets))
+        match = await find_houses(client, street.id, parsed.house)
+        houses = [match.exact] if match.exact else match.candidates
+        if not match.exact:
+            print(f"Дома «{parsed.house}» на «{street.name}» нет в базе YASNO. Ближайшие варианты:")
+        raw = await client.planned_outages()
+        now = datetime.now(KYIV)
+        for house in houses:
+            group = await client.get_group(street.id, house.id)
+            print(f"\n=== {street.name}, {house.name} → группа {group} ===")
+            gs = parse_group(raw, group)
+            if gs is None:
+                print("Группы нет в текущем графике")
+                continue
+            print(plain(format_now(gs, now)))
+            print()
+            print(plain(format_day(gs, now.date(), now)))
+            print()
+            print(plain(format_day(gs, now.date() + timedelta(days=1), now)))
+        return 0
+    finally:
+        await client.aclose()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="svitlo_bot", description="Telegram-бот о графиках отключений света в Киеве")
+    sub = parser.add_subparsers(dest="command")
+    sub.add_parser("run", help="запустить бота (по умолчанию)")
+    p_check = sub.add_parser("check", help="показать очередь и график для адреса без Telegram")
+    p_check.add_argument("address", nargs="*", help="адрес, по умолчанию DEFAULT_ADDRESS")
+    args = parser.parse_args()
+
+    logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    config = Config.from_env()
+
+    if args.command == "check":
+        address = " ".join(args.address) or config.default_address
+        raise SystemExit(asyncio.run(check(config, address)))
+
+    from .bot import build_application
+
+    build_application(config).run_polling(allowed_updates=["message", "callback_query"])
+
+
+if __name__ == "__main__":
+    main()
