@@ -193,6 +193,10 @@ def due_notices(
 
 # --- formatting ----------------------------------------------------------------------------
 
+RULE = "────────────────────"
+RULE_LIGHT = "· · · · · · · · · · · ·"
+BAR_WIDTH = 24  # one cell ≈ 1 hour
+
 
 def fmt_duration(delta: timedelta) -> str:
     minutes = max(0, round(delta.total_seconds() / 60))
@@ -213,7 +217,7 @@ def fmt_hm(dt: datetime, day: date | None = None) -> str:
 def fmt_day_label(d: date, today: date) -> str:
     prefix = {0: "Сегодня", 1: "Завтра", -1: "Вчера"}.get((d - today).days)
     base = f"{WEEKDAYS[d.weekday()]} {d.strftime('%d.%m')}"
-    return f"{prefix}, {base}" if prefix else base.capitalize()
+    return f"{prefix} · {base}" if prefix else base.capitalize()
 
 
 def fmt_when(dt: datetime, now: datetime) -> str:
@@ -222,83 +226,209 @@ def fmt_when(dt: datetime, now: datetime) -> str:
     return f"{day} в {dt.strftime('%H:%M')}"
 
 
+def _code(text: str) -> str:
+    return f"<code>{escape(text)}</code>"
+
+
+def _header(emoji: str, title: str, subtitle: str | None = None) -> str:
+    lines = [f"{emoji}  <b>{title}</b>"]
+    if subtitle:
+        lines.append(f"<i>{subtitle}</i>")
+    lines.append(RULE)
+    return "\n".join(lines)
+
+
+def _day_bar(items: list[Outage], d: date, now: datetime, tz: ZoneInfo) -> str:
+    """Compact 24h strip: ░ light, ▓ outage, ┃ now."""
+    cells = ["░"] * BAR_WIDTH
+    day_start = _at(d, 0, tz)
+    day_end = _at(d, 1440, tz)
+    for o in items:
+        start = max(o.start, day_start)
+        end = min(o.end, day_end)
+        if end <= start:
+            continue
+        a = int((start - day_start).total_seconds() // 3600)
+        b = int(((end - day_start).total_seconds() + 3599) // 3600)
+        for i in range(max(0, a), min(BAR_WIDTH, b)):
+            cells[i] = "▓"
+    if now.date() == d:
+        idx = min(BAR_WIDTH - 1, max(0, now.hour))
+        cells[idx] = "┃"
+    return _code("".join(cells))
+
+
+def _slot_line(start: datetime, end: datetime, d: date, now: datetime, definite: bool) -> str:
+    span = f"{fmt_hm(start)}–{fmt_hm(end, d)}"
+    dur = fmt_duration(end - start)
+    active = start <= now < end
+    done = end <= now and now.date() >= d
+
+    if active:
+        return f"🔴  <b>{_code(span)}</b>  ·  {dur}\n      <b>▸ сейчас без света</b>"
+    if done:
+        return f"◻   {_code(span)}  ·  {dur}  <i>готово</i>"
+    if definite:
+        eta = f"через {fmt_duration(start - now)}" if start > now else ""
+        tail = f"\n      <i>{eta}</i>" if eta and (start.date() == now.date() or start - now < timedelta(hours=18)) else ""
+        return f"●   {_code(span)}  ·  {dur}{tail}"
+    return f"◐   {_code(span)}  ·  {dur}  <i>возможно</i>"
+
+
 def format_day(gs: GroupSchedule, d: date, now: datetime, tz: ZoneInfo = KYIV) -> str:
     day = gs.day(d)
-    title = f"📅 <b>{fmt_day_label(d, now.date())}</b> — группа {escape(gs.group)}"
+    head = _header("📅", fmt_day_label(d, now.date()), f"очередь {escape(gs.group)}")
     if day is None:
-        return f"{title}\nДанных на этот день пока нет."
-    lines = [title]
+        return f"{head}\nпусто\nДанных на этот день пока нет."
     if day.status == STATUS_EMERGENCY:
-        lines.append("🚨 Аварийные отключения — графики не действуют, свет могут отключить в любой момент.")
-        return "\n".join(lines)
+        return (
+            f"{head}\n"
+            "🚨  <b>Аварийный режим</b>\n"
+            "Графики не действуют — свет могут отключить в любой момент."
+        )
     if not day.published:
-        lines.append("⏳ График на этот день ещё не опубликован. Пришлю, как только появится.")
-        return "\n".join(lines)
+        return (
+            f"{head}\n"
+            "⏳  <b>График ещё не вышел</b>\n"
+            "Пришлю сразу, как только YASNO опубликует."
+        )
 
     day_start = _at(d, 0, tz)
     day_end = _at(d, 1440, tz)
     items = [o for o in outages(gs, tz) if o.start < day_end and o.end > day_start]
     if not items:
-        lines.append("🟢 Отключений не запланировано.")
-        return "\n".join(lines)
+        return (
+            f"{head}\n"
+            f"{_day_bar([], d, now, tz)}\n"
+            f"<i>0:00············12:00············24:00</i>\n\n"
+            "✦  <b>Полный день со светом</b>\n"
+            "Отключений не запланировано."
+        )
 
     total = timedelta()
+    lines = [head, _day_bar(items, d, now, tz), "<i>▓ отключение · ┃ сейчас · ░ свет</i>", ""]
     for o in items:
         start, end = max(o.start, day_start), min(o.end, day_end)
         total += end - start
-        mark = "🔴" if o.definite else "🟡"
-        note = "" if o.definite else " (возможно)"
-        if o.start <= now < o.end:
-            note += " ← сейчас"
-        elif o.end <= now:
-            mark = "▫️"
-        lines.append(f"{mark} {fmt_hm(start)}–{fmt_hm(end, d)} ({fmt_duration(end - start)}){note}")
-    lines.append(f"Без света за сутки: <b>{fmt_duration(total)}</b>")
-    return "\n".join(lines)
+        lines.append(_slot_line(start, end, d, now, o.definite))
+        lines.append("")
+    dark_h = total.total_seconds() / 3600
+    light_h = max(0.0, 24.0 - dark_h)
+    lines.append(RULE_LIGHT)
+    lines.append(
+        f"🌑  без света  <b>{fmt_duration(total)}</b>"
+        f"   ·   🌕  со светом  <b>{fmt_duration(timedelta(hours=light_h))}</b>"
+    )
+    return "\n".join(lines).rstrip()
 
 
 def format_now(gs: GroupSchedule, now: datetime, tz: ZoneInfo = KYIV) -> str:
     today = gs.day(now.date())
     if today and today.status == STATUS_EMERGENCY:
-        return "🚨 Сейчас действуют <b>аварийные отключения</b> — графики не применяются."
+        return (
+            f"{_header('⚡', 'Статус', f'очередь {escape(gs.group)}')}\n"
+            "🚨  <b>Аварийные отключения</b>\n"
+            "Графики сейчас не применяются."
+        )
     items = outages(gs, tz)
     cur = current_outage(items, now)
+    head = _header("⚡", "Сейчас", f"очередь {escape(gs.group)} · {now.strftime('%H:%M')}")
+
     if cur:
+        left = fmt_duration(cur.end - now)
         if cur.open_end:
-            end = f"минимум до {fmt_when(cur.end, now)} (график на следующий день ещё не вышел)"
+            detail = (
+                f"минимум до <b>{fmt_when(cur.end, now)}</b>\n"
+                "<i>график на следующий день ещё не вышел</i>"
+            )
         else:
-            end = f"до {fmt_when(cur.end, now)}, осталось {fmt_duration(cur.end - now)}"
+            detail = f"до <b>{fmt_when(cur.end, now)}</b>\nосталось  <b>{left}</b>"
         kind = "по графику" if cur.definite else "возможно"
-        return f"🔴 Сейчас света нет ({kind}) — {end}."
-    nxt = next_outage(items, now)
-    text = "🟢 Сейчас свет по графику есть."
-    if nxt:
-        kind = "" if nxt.definite else " (возможное)"
-        text += (
-            f"\nСледующее отключение{kind}: <b>{fmt_when(nxt.start, now)}</b> "
-            f"(через {fmt_duration(nxt.start - now)}), до {fmt_hm(nxt.end, nxt.start.date())}."
+        return (
+            f"{head}\n"
+            "🔴  <b>Света нет</b>\n"
+            f"<i>{kind}</i>\n\n"
+            f"{detail}"
         )
-    else:
-        published = [d for d in gs.days if d.published and d.day >= now.date()]
-        last = max((d.day for d in published), default=now.date())
-        text += f"\nПо известным графикам отключений нет до конца {'завтрашнего дня' if last > now.date() else 'дня'}."
-    return text
+
+    nxt = next_outage(items, now)
+    if nxt:
+        kind = "возможное отключение" if not nxt.definite else "следующее отключение"
+        return (
+            f"{head}\n"
+            "🟢  <b>Свет есть</b>\n\n"
+            f"{kind.capitalize()}\n"
+            f"через  <b>{fmt_duration(nxt.start - now)}</b>\n"
+            f"{_code(fmt_when(nxt.start, now))}  →  {_code(fmt_hm(nxt.end, nxt.start.date()))}"
+        )
+
+    published = [d for d in gs.days if d.published and d.day >= now.date()]
+    last = max((d.day for d in published), default=now.date())
+    until = "завтрашнего дня" if last > now.date() else "дня"
+    return (
+        f"{head}\n"
+        "🟢  <b>Свет есть</b>\n\n"
+        f"По известным графикам отключений нет\nдо конца {until}."
+    )
+
+
+def format_status_card(gs: GroupSchedule, now: datetime, tz: ZoneInfo = KYIV) -> str:
+    """Full 'now' screen: live status + today's schedule."""
+    return f"{format_now(gs, now, tz)}\n\n{format_day(gs, now.date(), now, tz)}"
 
 
 def format_notice(n: Notice, now: datetime) -> str:
     o = n.outage
     if n.kind == "on":
-        return f"💡 По графику свет должен вернуться сейчас ({fmt_hm(o.end, o.start.date())})."
-    kind = "отключение" if o.definite else "возможное отключение"
+        return (
+            f"{_header('✨', 'Свет возвращается')}\n"
+            f"По графику включение в  <b>{fmt_hm(o.end, o.start.date())}</b>\n\n"
+            "Можно выключать фонарики."
+        )
+    kind = "Отключение света" if o.definite else "Возможное отключение"
+    left = fmt_duration(o.start - now)
     if o.open_end:
-        end = f"минимум {fmt_duration(o.duration)}, время включения уточнится"
+        window = f"минимум  <b>{fmt_duration(o.duration)}</b>\nвремя включения уточнится"
     else:
-        end = f"до {fmt_hm(o.end, o.start.date())}, {fmt_duration(o.duration)}"
+        window = (
+            f"{_code(fmt_hm(o.start, o.start.date()) + ' → ' + fmt_hm(o.end, o.start.date()))}\n"
+            f"длительность  <b>{fmt_duration(o.duration)}</b>"
+        )
     return (
-        f"⚠️ Через <b>{fmt_duration(o.start - now)}</b> {kind} света "
-        f"({fmt_when(o.start, now)}, {end}).\n"
-        "Зарядите телефон и павербанки 🔋"
+        f"{_header('⚠️', kind)}\n"
+        f"через  <b>{left}</b>\n"
+        f"{fmt_when(o.start, now)}\n\n"
+        f"{window}\n\n"
+        f"{RULE_LIGHT}\n"
+        "🔋  Зарядите телефон и павербанки"
     )
+
+
+def format_digest(gs: GroupSchedule, now: datetime, tz: ZoneInfo = KYIV) -> str:
+    parts = [
+        _header("🌅", "Доброе утро", f"очередь {escape(gs.group)}"),
+        format_now(gs, now, tz).split(RULE, 1)[-1].strip(),
+        "",
+        format_day(gs, now.date(), now, tz),
+    ]
+    tomorrow = gs.day(now.date() + timedelta(days=1))
+    if tomorrow and tomorrow.published:
+        parts.extend(["", format_day(gs, tomorrow.day, now, tz)])
+    return "\n".join(parts)
+
+
+def format_schedule_update(title: str, gs: GroupSchedule, d: date, now: datetime) -> str:
+    return f"{_header('📢', title)}\n{format_day(gs, d, now)}"
+
+
+def format_group_change(old: str | None, new: str, gs: GroupSchedule | None, now: datetime) -> str:
+    text = (
+        f"{_header('🔀', 'Очередь изменилась')}\n"
+        f"{_code(old or '—')}  →  <b>{escape(new)}</b>"
+    )
+    if gs:
+        text += "\n\n" + format_day(gs, now.date(), now)
+    return text
 
 
 def status_text(status: str) -> str:

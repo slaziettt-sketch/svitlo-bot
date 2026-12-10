@@ -35,12 +35,17 @@ from .address import find_houses, find_streets, parse_address
 from .config import Config
 from .schedule import (
     KYIV,
+    RULE,
     GroupSchedule,
     available_groups,
     due_notices,
     format_day,
+    format_digest,
+    format_group_change,
     format_notice,
     format_now,
+    format_schedule_update,
+    format_status_card,
     outages,
     parse_group,
 )
@@ -58,20 +63,19 @@ MENU = ReplyKeyboardMarkup(
 )
 
 HELP = (
-    "Я слежу за графиками отключений света в Киеве (данные YASNO / ДТЭК Киевские электросети) "
-    "и заранее предупреждаю об отключениях.\n\n"
-    "<b>Команды</b>\n"
-    "/now — есть ли сейчас свет и когда следующее отключение\n"
-    "/today, /tomorrow — график на сегодня / завтра\n"
-    "/address <i>улица дом</i> — сменить адрес (очередь определю сам)\n"
-    "/group <i>3.1</i> — задать очередь вручную\n"
-    "/remind <i>30 25 20 15 10 5</i> — за сколько минут предупреждать (/remind off — не предупреждать)\n"
-    "/restore on|off — сообщать, когда свет должен вернуться\n"
-    "/digest <i>08:00</i> | off — утренняя сводка на день\n"
-    "/pause, /resume — выключить / включить уведомления\n"
-    "/settings — текущие настройки\n\n"
-    "Сам проверяю график каждые несколько минут, присылаю обновления графика, "
-    "график на завтра, как только его опубликуют, и сообщаю, если ваша очередь сменилась."
+    f"✦  <b>Светлобот</b>\n"
+    f"<i>умные напоминания об отключениях в Киеве</i>\n"
+    f"{RULE}\n"
+    "Слежу за графиками YASNO / ДТЭК и предупреждаю заранее — "
+    "каждые 5 минут, начиная за полчаса до отключения.\n\n"
+    "<b>Быстрые команды</b>\n"
+    "/now — статус света прямо сейчас\n"
+    "/today · /tomorrow — график на день\n"
+    "/address <i>улица дом</i> — сменить адрес\n"
+    "/group <i>3.1</i> — очередь вручную\n"
+    "/remind <i>30 25 20 15 10 5</i> — интервалы\n"
+    "/settings — все настройки\n\n"
+    "<i>Ещё: /restore · /digest · /pause · /resume</i>"
 )
 
 COMMANDS = [
@@ -120,7 +124,10 @@ def stale_note(services: Services) -> str:
     age = datetime.now(KYIV) - services.fetched_at
     if age < timedelta(minutes=30):
         return ""
-    return f"\n\n<i>⚠️ YASNO не отвечает, показываю данные от {services.fetched_at:%d.%m %H:%M}.</i>"
+    return (
+        f"\n\n{RULE}\n"
+        f"⚠️  <i>YASNO молчит · кэш от {services.fetched_at:%d.%m %H:%M}</i>"
+    )
 
 
 async def reply(message: Message, text: str, **kwargs: Any) -> Message:
@@ -166,8 +173,8 @@ async def cmd_now(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if gs is None:
         return
     now = datetime.now(KYIV)
-    text = f"🔌 Группа <b>{escape(gs.group)}</b>\n{format_now(gs, now)}\n\n{format_day(gs, now.date(), now)}"
-    await reply(update.effective_message, text + stale_note(svc(context)), reply_markup=MENU)
+    text = format_status_card(gs, now) + stale_note(svc(context))
+    await reply(update.effective_message, text, reply_markup=MENU)
 
 
 async def cmd_today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -201,14 +208,18 @@ def settings_text(s: ChatSettings) -> str:
         address = "очередь задана вручную"
     else:
         address = escape(s.address or "не указан")
+    on = "вкл"
+    off = "выкл"
     return (
-        "⚙️ <b>Настройки</b>\n"
-        f"🏠 Адрес: {address}\n"
-        f"🔌 Очередь (группа): <b>{escape(s.grp or 'не определена')}</b>\n"
-        f"⏰ Напоминания: {fmt_leads(s.leads)}\n"
-        f"💡 Сообщать о включении: {'да' if s.notify_restore else 'нет'}\n"
-        f"🌅 Утренняя сводка: {s.digest_time or 'выключена'}\n"
-        f"🔔 Уведомления: {'включены' if s.enabled else 'на паузе'}"
+        f"⚙️  <b>Настройки</b>\n"
+        f"<i>ваш профиль Светлобота</i>\n"
+        f"{RULE}\n"
+        f"🏠  <b>Адрес</b>\n{address}\n\n"
+        f"🔌  <b>Очередь</b>\n<code>{escape(s.grp or '—')}</code>\n\n"
+        f"⏰  <b>Напоминания</b>\n{fmt_leads(s.leads)}\n\n"
+        f"✨  Включение света · <b>{on if s.notify_restore else off}</b>\n"
+        f"🌅  Утренняя сводка · <b>{s.digest_time or off}</b>\n"
+        f"🔔  Уведомления · <b>{'активны' if s.enabled else 'на паузе'}</b>"
     )
 
 
@@ -425,11 +436,16 @@ async def save_address(
     s.day_sigs = gs.signatures() if gs else {}
     services.storage.save(s)
 
-    text = f"✅ Адрес: <b>{escape(street.name)}, {escape(house_name)}</b>\n🔌 Ваша очередь: <b>{escape(group)}</b>"
+    text = (
+        f"✦  <b>Адрес сохранён</b>\n"
+        f"{RULE}\n"
+        f"🏠  {escape(street.name)}, <b>{escape(house_name)}</b>\n"
+        f"🔌  очередь  <code>{escape(group)}</code>"
+    )
     if gs:
         now = datetime.now(KYIV)
-        text += f"\n\n{format_now(gs, now)}\n\n{format_day(gs, now.date(), now)}"
-    text += f"\n\n⏰ Напоминания: {fmt_leads(s.leads)}. Изменить: /remind"
+        text += f"\n\n{format_status_card(gs, now)}"
+    text += f"\n\n{RULE}\n⏰  {fmt_leads(s.leads)}\n<i>изменить — /remind</i>"
     await reply(message, text, reply_markup=MENU)
 
 
@@ -484,12 +500,15 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     services = svc(context)
     s = services.storage.get(update.effective_chat.id)
     services.storage.save(s)
-    await reply(update.effective_message, "👋 Привет! " + HELP, reply_markup=MENU)
+    await reply(update.effective_message, HELP, reply_markup=MENU)
     if s.grp:
         await cmd_now(update, context)
         return
     default = services.config.default_address
-    await reply(update.effective_message, f"🔎 Определяю очередь для адреса <b>{escape(default)}</b>…")
+    await reply(
+        update.effective_message,
+        f"🔎  Ищу очередь для\n<b>{escape(default)}</b>…",
+    )
     await setup_address(update.effective_message, context, default)
 
 
@@ -551,8 +570,8 @@ async def poll_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         parts = []
         for d, before in changed:
             was_waiting = before == "" or before.startswith("WaitingForSchedule|")
-            title = "📢 Опубликован график" if was_waiting and d.published else "🔄 Изменился график"
-            parts.append(f"{title}\n{format_day(gs, d.day, now)}")
+            title = "Опубликован график" if was_waiting and d.published else "График обновился"
+            parts.append(format_schedule_update(title, gs, d.day, now))
         await send(context, s, "\n\n".join(parts))
 
 
@@ -578,12 +597,7 @@ async def tick_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             key = f"digest:{now.date().isoformat()}"
             if at <= now < at + timedelta(minutes=30) and key not in sent:
                 services.storage.mark_sent(s.chat_id, [key])
-                text = f"🌅 Доброе утро! Группа <b>{escape(gs.group)}</b>\n{format_now(gs, now)}\n\n"
-                text += format_day(gs, now.date(), now)
-                tomorrow = gs.day(now.date() + timedelta(days=1))
-                if tomorrow and tomorrow.published:
-                    text += "\n\n" + format_day(gs, tomorrow.day, now)
-                await send(context, s, text)
+                await send(context, s, format_digest(gs, now))
 
 
 async def group_check_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -603,12 +617,8 @@ async def group_check_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         gs = parse_group(services.raw, group) if services.raw else None
         s.day_sigs = gs.signatures() if gs else {}
         services.storage.save(s)
-        text = f"🔀 Ваша очередь изменилась: <b>{escape(old or '—')}</b> → <b>{escape(group)}</b>"
-        if gs:
-            now = datetime.now(KYIV)
-            text += "\n\n" + format_day(gs, now.date(), now)
         if s.enabled:
-            await send(context, s, text)
+            await send(context, s, format_group_change(old, group, gs, datetime.now(KYIV)))
 
 
 # --- wiring --------------------------------------------------------------------------------
