@@ -82,8 +82,18 @@ def test_reminders_every_five_minutes_from_half_hour():
 
 def test_restore_notice_skips_open_ended_outage():
     items = outages(parse_group(raw_group(TODAY), "3.1"))
+    soon = due_notices(items, [], at(16, 56), set())
+    assert [n.kind for n in soon] == ["on_soon"]
+    assert "Свет скоро" in format_notice(soon[0], at(16, 56))
+    assert "через" in format_notice(soon[0], at(16, 56))
+
     restore = due_notices(items, [], at(17, 2), set())
     assert [n.kind for n in restore] == ["on"]
+    text = format_notice(restore[0], at(17, 2))
+    assert "Свет должен быть" in text
+    assert "по графику с" in text
+    assert "Свет скоро" not in text
+
     assert due_notices(items, [], at(17, 2), set(), notify_restore=False) == []
     assert due_notices(items, [], at(0, 5, day=10), set()) == []
 

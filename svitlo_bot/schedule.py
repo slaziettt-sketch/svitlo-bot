@@ -157,12 +157,13 @@ def next_outage(items: list[Outage], now: datetime) -> Outage | None:
 
 # --- notifications -------------------------------------------------------------------------
 
+RESTORE_LEAD = timedelta(minutes=5)
 RESTORE_WINDOW = timedelta(minutes=15)
 
 
 @dataclass(frozen=True)
 class Notice:
-    kind: str  # "off" | "on"
+    kind: str  # "off" | "on_soon" | "on"
     outage: Outage
     keys: tuple[str, ...]
 
@@ -187,10 +188,18 @@ def due_notices(
             unsent = tuple(k for k in due if k not in already_sent)
             if unsent:
                 notices.append(Notice("off", o, unsent))
-        if notify_restore and not o.open_end and o.end <= now < o.end + RESTORE_WINDOW:
-            key = f"on:{o.end.isoformat()}"
-            if key not in already_sent:
-                notices.append(Notice("on", o, (key,)))
+        if notify_restore and not o.open_end:
+            stamp = o.end.isoformat()
+            # T-5…T: "Свет скоро" (ещё до включения)
+            if o.end - RESTORE_LEAD <= now < o.end:
+                key = f"onsoon:{stamp}"
+                if key not in already_sent:
+                    notices.append(Notice("on_soon", o, (key,)))
+            # T…T+15: свет уже должен быть (не «скоро»)
+            if o.end <= now < o.end + RESTORE_WINDOW:
+                key = f"on:{stamp}"
+                if key not in already_sent:
+                    notices.append(Notice("on", o, (key,)))
     return notices
 
 
@@ -337,9 +346,18 @@ def format_status_card(gs: GroupSchedule, now: datetime, tz: ZoneInfo = KYIV) ->
 
 def format_notice(n: Notice, now: datetime) -> str:
     o = n.outage
-    if n.kind == "on":
-        body = f"{e('idea')}  по графику в {_time(fmt_hm(o.end, o.start.date()))}"
-        return f"{_head('sparkles', 'Свет скоро')}\n{_quote(body)}"
+    if n.kind in {"on", "on_soon"}:
+        hm = _time(fmt_hm(o.end, o.start.date()))
+        if n.kind == "on_soon" or now < o.end:
+            left = fmt_duration(o.end - now)
+            body = f"{e('idea')}  по графику в {hm}  ·  через <b>{left}</b>"
+            return f"{_head('sparkles', 'Свет скоро')}\n{_quote(body)}"
+        late = now - o.end
+        if late < timedelta(minutes=1):
+            body = f"{e('idea')}  по графику сейчас · {hm}"
+        else:
+            body = f"{e('idea')}  по графику с {hm}  ·  уже <b>{fmt_duration(late)}</b>"
+        return f"{_head('sparkles', 'Свет должен быть')}\n{_quote(body)}"
     kind = "Отключение" if o.definite else "Возможное отключение"
     left = fmt_duration(o.start - now)
     if o.open_end:

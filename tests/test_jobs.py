@@ -85,7 +85,8 @@ def test_tick_sends_reminders_once(tmp_path, monkeypatch):
 
     freeze(monkeypatch, datetime(2026, 12, 9, 17, 1, tzinfo=KYIV))
     asyncio.run(bot.tick_job(context))
-    assert "Свет скоро" in fake_bot.sent[-1][1]
+    assert "Свет должен быть" in fake_bot.sent[-1][1]
+    assert "по графику с" in fake_bot.sent[-1][1]
 
 
 def test_group_change_is_reported(tmp_path, monkeypatch):
