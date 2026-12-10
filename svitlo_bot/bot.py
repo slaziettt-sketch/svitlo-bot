@@ -63,22 +63,15 @@ MENU = ReplyKeyboardMarkup(
     [[BTN_NOW, BTN_TODAY], [BTN_TOMORROW, BTN_SETTINGS]], resize_keyboard=True
 )
 
-DESIGN_VERSION = "design-v3-premium"
+DESIGN_VERSION = "v4"
 
 HELP = (
-    f"{e('bolt')}  <b>Светлобот</b>  <i>{DESIGN_VERSION}</i>\n"
-    f"<i>умные напоминания об отключениях в Киеве</i>\n"
+    f"{e('bolt')} <b>Светлобот</b>\n"
+    f"<i>напоминания об отключениях · Киев</i>\n"
     f"{RULE}\n"
-    "Слежу за графиками YASNO / ДТЭК и предупреждаю заранее — "
-    "каждые 5 минут, начиная за полчаса до отключения.\n\n"
-    "<b>Быстрые команды</b>\n"
-    "/now — статус света прямо сейчас\n"
-    "/today · /tomorrow — график на день\n"
-    "/address <i>улица дом</i> — сменить адрес\n"
-    "/group <i>3.1</i> — очередь вручную\n"
-    "/remind <i>30 25 20 15 10 5</i> — интервалы\n"
-    "/settings — все настройки\n\n"
-    "<i>Ещё: /restore · /digest · /pause · /resume</i>"
+    "/now · /today · /tomorrow\n"
+    "/address · /group · /remind\n"
+    "/settings · /digest · /pause"
 )
 
 COMMANDS = [
@@ -127,10 +120,7 @@ def stale_note(services: Services) -> str:
     age = datetime.now(KYIV) - services.fetched_at
     if age < timedelta(minutes=30):
         return ""
-    return (
-        f"\n\n{RULE}\n"
-        f"⚠️  <i>YASNO молчит · кэш от {services.fetched_at:%d.%m %H:%M}</i>"
-    )
+    return f"\n<i>{e('warn')} кэш {services.fetched_at:%H:%M}</i>"
 
 
 async def reply(message: Message, text: str, **kwargs: Any) -> Message:
@@ -177,7 +167,6 @@ async def cmd_now(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     now = datetime.now(KYIV)
     text = format_status_card(gs, now) + stale_note(svc(context))
-    text += f"\n\n<i>{DESIGN_VERSION}</i>"
     await reply(update.effective_message, text, reply_markup=MENU)
 
 
@@ -215,15 +204,13 @@ def settings_text(s: ChatSettings) -> str:
     on = "вкл"
     off = "выкл"
     return (
-        f"{e('gear')}  <b>Настройки</b>\n"
-        f"<i>ваш профиль Светлобота</i>\n"
-        f"{RULE}\n"
-        f"🏠  <b>Адрес</b>\n{address}\n\n"
-        f"{e('bolt')}  <b>Очередь</b>\n<code>{escape(s.grp or '—')}</code>\n\n"
-        f"{e('clock')}  <b>Напоминания</b>\n{fmt_leads(s.leads)}\n\n"
-        f"{e('sparkles')}  Включение света · <b>{on if s.notify_restore else off}</b>\n"
-        f"{e('sunrise')}  Утренняя сводка · <b>{s.digest_time or off}</b>\n"
-        f"{e('bell')}  Уведомления · <b>{'активны' if s.enabled else 'на паузе'}</b>"
+        f"{e('gear')} <b>Настройки</b>\n"
+        f"🏠 {address}\n"
+        f"{e('bolt')} очередь <code>{escape(s.grp or '—')}</code>\n"
+        f"{e('clock')} {fmt_leads(s.leads)}\n"
+        f"{e('sparkles')} включение · <b>{on if s.notify_restore else off}</b>\n"
+        f"{e('sunrise')} сводка · <b>{s.digest_time or off}</b>\n"
+        f"{e('bell')} уведомления · <b>{'вкл' if s.enabled else 'пауза'}</b>"
     )
 
 
@@ -441,15 +428,13 @@ async def save_address(
     services.storage.save(s)
 
     text = (
-        f"✦  <b>Адрес сохранён</b>\n"
-        f"{RULE}\n"
-        f"🏠  {escape(street.name)}, <b>{escape(house_name)}</b>\n"
-        f"🔌  очередь  <code>{escape(group)}</code>"
+        f"{e('check')} <b>Адрес</b> · {escape(street.name)}, <b>{escape(house_name)}</b>\n"
+        f"{e('bolt')} очередь <code>{escape(group)}</code>"
     )
     if gs:
         now = datetime.now(KYIV)
-        text += f"\n\n{format_status_card(gs, now)}"
-    text += f"\n\n{RULE}\n⏰  {fmt_leads(s.leads)}\n<i>изменить — /remind</i>"
+        text += f"\n{RULE}\n{format_status_card(gs, now)}"
+    text += f"\n{e('clock')} {fmt_leads(s.leads)}"
     await reply(message, text, reply_markup=MENU)
 
 

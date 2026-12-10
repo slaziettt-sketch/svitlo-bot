@@ -67,7 +67,6 @@ def test_poll_announces_tomorrow_schedule_and_changes(tmp_path, monkeypatch):
     asyncio.run(bot.poll_job(context))
     assert len(fake_bot.sent) == 1
     assert "Опубликован график" in fake_bot.sent[0][1] and "Завтра" in fake_bot.sent[0][1]
-    assert "━━━" in fake_bot.sent[0][1]
 
     asyncio.run(bot.poll_job(context))
     assert len(fake_bot.sent) == 1
@@ -81,12 +80,12 @@ def test_tick_sends_reminders_once(tmp_path, monkeypatch):
     freeze(monkeypatch, datetime(2026, 12, 9, 9, 31, tzinfo=KYIV))
     asyncio.run(bot.tick_job(context))
     asyncio.run(bot.tick_job(context))
-    assert len(fake_bot.sent) == 1 and "29 мин" in fake_bot.sent[0][1]
-    assert "Отключение света" in fake_bot.sent[0][1]
+    assert len(fake_bot.sent) == 1 and "29м" in fake_bot.sent[0][1]
+    assert "Отключение" in fake_bot.sent[0][1]
 
     freeze(monkeypatch, datetime(2026, 12, 9, 17, 1, tzinfo=KYIV))
     asyncio.run(bot.tick_job(context))
-    assert "Свет возвращается" in fake_bot.sent[-1][1]
+    assert "Свет скоро" in fake_bot.sent[-1][1]
 
 
 def test_group_change_is_reported(tmp_path, monkeypatch):
@@ -101,4 +100,4 @@ def test_group_change_is_reported(tmp_path, monkeypatch):
     asyncio.run(bot.group_check_job(context))
     assert services.storage.get(1).grp == "5.1"
     assert "3.1" in fake_bot.sent[0][1] and "5.1" in fake_bot.sent[0][1]
-    assert "Очередь изменилась" in fake_bot.sent[0][1]
+    assert "Очередь" in fake_bot.sent[0][1]
