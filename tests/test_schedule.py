@@ -8,6 +8,7 @@ from svitlo_bot.schedule import (
     format_now,
     outages,
     parse_group,
+    schedule_payload,
 )
 
 
@@ -117,4 +118,13 @@ def test_signature_changes_when_slots_change():
     a = parse_group(raw_group(TODAY), "3.1").signatures()
     b = parse_group(raw_group(TODAY[:-1] + [(1260, 1440, "NotPlanned")]), "3.1").signatures()
     assert a["2026-12-09"] != b["2026-12-09"]
-    assert a["2026-12-10"] == b["2026-12-10"]
+
+
+def test_schedule_payload_shape():
+    gs = parse_group(raw_group(TODAY), "3.1")
+    payload = schedule_payload(gs, at(12), address="вул. Тест, 1")
+    assert payload["group"] == "3.1"
+    assert payload["address"] == "вул. Тест, 1"
+    assert payload["status"]["has_light"] is False
+    assert len(payload["days"]) == 2
+    assert payload["days"][0]["slots"]

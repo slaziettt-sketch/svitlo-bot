@@ -403,3 +403,100 @@ def format_group_change(old: str | None, new: str, gs: GroupSchedule | None, now
 
 def status_text(status: str) -> str:
     return STATUS_TEXT.get(status, status or "неизвестно")
+
+
+def _hm_minutes(minutes: int) -> str:
+    if minutes >= 1440:
+        return "24:00"
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def schedule_payload(
+    gs: GroupSchedule,
+    now: datetime,
+    *,
+    address: str | None = None,
+    tz: ZoneInfo = KYIV,
+) -> dict[str, Any]:
+    """JSON-friendly schedule for the Telegram Mini App."""
+    items = outages(gs, tz)
+    cur = current_outage(items, now)
+    nxt = next_outage(items, now)
+    today = gs.day(now.date())
+    emergency = bool(today and today.status == STATUS_EMERGENCY)
+
+    if emergency:
+        status = {
+            "has_light": None,
+            "state": "emergency",
+            "title": "Авария",
+            "detail": "графики не применяются",
+            "until": None,
+            "next_start": None,
+        }
+    elif cur:
+        status = {
+            "has_light": False,
+            "state": "outage",
+            "title": "Света нет" if cur.definite else "Возможное отключение",
+            "detail": (
+                f"минимум до {fmt_when(cur.end, now)}"
+                if cur.open_end
+                else f"до {fmt_when(cur.end, now)} · осталось {fmt_duration(cur.end - now)}"
+            ),
+            "until": cur.end.isoformat(),
+            "next_start": None,
+        }
+    elif nxt:
+        status = {
+            "has_light": True,
+            "state": "light",
+            "title": "Свет есть",
+            "detail": f"следующее через {fmt_duration(nxt.start - now)} · {fmt_when(nxt.start, now)}",
+            "until": nxt.start.isoformat(),
+            "next_start": nxt.start.isoformat(),
+        }
+    else:
+        status = {
+            "has_light": True,
+            "state": "light",
+            "title": "Свет есть",
+            "detail": "отключений по графику пока нет",
+            "until": None,
+            "next_start": None,
+        }
+
+    days = []
+    for d in gs.days:
+        slots = [
+            {
+                "start": s.start,
+                "end": s.end,
+                "type": s.type,
+                "outage": s.is_outage,
+                "start_hm": _hm_minutes(s.start),
+                "end_hm": _hm_minutes(s.end),
+            }
+            for s in d.slots
+        ]
+        days.append(
+            {
+                "date": d.day.isoformat(),
+                "label": fmt_day_label(d.day, now.date()),
+                "status": d.status,
+                "status_text": status_text(d.status),
+                "published": d.published,
+                "slots": slots,
+            }
+        )
+
+    return {
+        "address": address,
+        "group": gs.group,
+        "now": now.isoformat(),
+        "now_hm": now.strftime("%H:%M"),
+        "now_minutes": now.hour * 60 + now.minute,
+        "status": status,
+        "days": days,
+        "updated_on": gs.updated_on.isoformat() if gs.updated_on else None,
+    }

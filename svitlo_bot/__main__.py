@@ -1,6 +1,6 @@
 """Entry point.
 
-    python -m svitlo_bot                 # run the Telegram bot
+    python -m svitlo_bot                 # Telegram bot + Mini App HTTP
     python -m svitlo_bot check [адрес]   # print the queue and schedule to the console, no token needed
 """
 
@@ -11,6 +11,8 @@ import asyncio
 import logging
 import re
 from datetime import datetime, timedelta
+
+import uvicorn
 
 from .address import find_houses, find_streets, parse_address
 from .config import Config
@@ -59,10 +61,38 @@ async def check(config: Config, address: str) -> int:
         await client.aclose()
 
 
+async def run_bot_and_web(config: Config) -> None:
+    from .bot import build_application
+    from .webapp import create_web_app
+
+    application = build_application(config)
+    services = application.bot_data["svc"]
+    web = create_web_app(services)
+
+    host = "0.0.0.0"
+    port = config.port
+    uv_config = uvicorn.Config(web, host=host, port=port, log_level="info", access_log=False)
+    server = uvicorn.Server(uv_config)
+
+    log = logging.getLogger("svitlo_bot")
+    await application.initialize()
+    await application.start()
+    assert application.updater is not None
+    await application.updater.start_polling(allowed_updates=["message", "callback_query"])
+    log.info("HTTP Mini App on http://%s:%s  webapp_url=%s", host, port, config.webapp_url or "(не задан)")
+    try:
+        await server.serve()
+    finally:
+        if application.updater.running:
+            await application.updater.stop()
+        await application.stop()
+        await application.shutdown()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="svitlo_bot", description="Telegram-бот о графиках отключений света в Киеве")
     sub = parser.add_subparsers(dest="command")
-    sub.add_parser("run", help="запустить бота (по умолчанию)")
+    sub.add_parser("run", help="запустить бота + Mini App (по умолчанию)")
     p_check = sub.add_parser("check", help="показать очередь и график для адреса без Telegram")
     p_check.add_argument("address", nargs="*", help="адрес, по умолчанию DEFAULT_ADDRESS")
     args = parser.parse_args()
@@ -75,9 +105,7 @@ def main() -> None:
         address = " ".join(args.address) or config.default_address
         raise SystemExit(asyncio.run(check(config, address)))
 
-    from .bot import build_application
-
-    build_application(config).run_polling(allowed_updates=["message", "callback_query"])
+    asyncio.run(run_bot_and_web(config))
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -60,13 +61,17 @@ class Storage:
     def __init__(self, path: str | Path) -> None:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(path)
+        # check_same_thread=False: bot jobs + Mini App HTTP share one connection.
+        self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
-        self.db.executescript(SCHEMA)
-        self.db.commit()
+        self._lock = threading.Lock()
+        with self._lock:
+            self.db.executescript(SCHEMA)
+            self.db.commit()
 
     def close(self) -> None:
-        self.db.close()
+        with self._lock:
+            self.db.close()
 
     @staticmethod
     def _from_row(row: sqlite3.Row) -> ChatSettings:
@@ -85,46 +90,53 @@ class Storage:
         )
 
     def get(self, chat_id: int) -> ChatSettings:
-        row = self.db.execute("SELECT * FROM chats WHERE chat_id = ?", (chat_id,)).fetchone()
+        with self._lock:
+            row = self.db.execute("SELECT * FROM chats WHERE chat_id = ?", (chat_id,)).fetchone()
         return self._from_row(row) if row else ChatSettings(chat_id)
 
     def all(self) -> list[ChatSettings]:
-        return [self._from_row(r) for r in self.db.execute("SELECT * FROM chats")]
+        with self._lock:
+            rows = list(self.db.execute("SELECT * FROM chats"))
+        return [self._from_row(r) for r in rows]
 
     def save(self, s: ChatSettings) -> None:
-        self.db.execute(
-            """
-            INSERT INTO chats (chat_id, street_id, street_name, house_id, house_name, grp, leads,
-                               notify_restore, digest_time, enabled, day_sigs)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(chat_id) DO UPDATE SET
-                street_id = excluded.street_id, street_name = excluded.street_name,
-                house_id = excluded.house_id, house_name = excluded.house_name, grp = excluded.grp,
-                leads = excluded.leads, notify_restore = excluded.notify_restore,
-                digest_time = excluded.digest_time, enabled = excluded.enabled,
-                day_sigs = excluded.day_sigs
-            """,
-            (
-                s.chat_id, s.street_id, s.street_name, s.house_id, s.house_name, s.grp,
-                ",".join(map(str, s.leads)), int(s.notify_restore), s.digest_time, int(s.enabled),
-                json.dumps(s.day_sigs, ensure_ascii=False),
-            ),
-        )
-        self.db.commit()
+        with self._lock:
+            self.db.execute(
+                """
+                INSERT INTO chats (chat_id, street_id, street_name, house_id, house_name, grp, leads,
+                                   notify_restore, digest_time, enabled, day_sigs)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(chat_id) DO UPDATE SET
+                    street_id = excluded.street_id, street_name = excluded.street_name,
+                    house_id = excluded.house_id, house_name = excluded.house_name, grp = excluded.grp,
+                    leads = excluded.leads, notify_restore = excluded.notify_restore,
+                    digest_time = excluded.digest_time, enabled = excluded.enabled,
+                    day_sigs = excluded.day_sigs
+                """,
+                (
+                    s.chat_id, s.street_id, s.street_name, s.house_id, s.house_name, s.grp,
+                    ",".join(map(str, s.leads)), int(s.notify_restore), s.digest_time, int(s.enabled),
+                    json.dumps(s.day_sigs, ensure_ascii=False),
+                ),
+            )
+            self.db.commit()
 
     def sent_keys(self, chat_id: int) -> set[str]:
-        rows = self.db.execute("SELECT key FROM sent WHERE chat_id = ?", (chat_id,))
-        return {r["key"] for r in rows}
+        with self._lock:
+            rows = self.db.execute("SELECT key FROM sent WHERE chat_id = ?", (chat_id,))
+            return {r["key"] for r in rows}
 
     def mark_sent(self, chat_id: int, keys: tuple[str, ...] | list[str]) -> None:
         now = datetime.now(timezone.utc).isoformat()
-        self.db.executemany(
-            "INSERT OR IGNORE INTO sent (chat_id, key, created_at) VALUES (?, ?, ?)",
-            [(chat_id, k, now) for k in keys],
-        )
-        self.db.commit()
+        with self._lock:
+            self.db.executemany(
+                "INSERT OR IGNORE INTO sent (chat_id, key, created_at) VALUES (?, ?, ?)",
+                [(chat_id, k, now) for k in keys],
+            )
+            self.db.commit()
 
     def purge_sent(self, older_than: timedelta = timedelta(days=3)) -> None:
         cutoff = (datetime.now(timezone.utc) - older_than).isoformat()
-        self.db.execute("DELETE FROM sent WHERE created_at < ?", (cutoff,))
-        self.db.commit()
+        with self._lock:
+            self.db.execute("DELETE FROM sent WHERE created_at < ?", (cutoff,))
+            self.db.commit()

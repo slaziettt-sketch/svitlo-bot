@@ -13,10 +13,12 @@ from telegram import (
     BotCommand,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
-    KeyboardButton,
+    MenuButtonCommands,
+    MenuButtonWebApp,
     Message,
-    ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
     Update,
+    WebAppInfo,
 )
 from telegram.constants import ParseMode
 from telegram.error import Forbidden, TelegramError
@@ -34,7 +36,7 @@ from telegram.ext import (
 
 from .address import find_houses, find_streets, parse_address
 from .config import Config
-from .emoji import e, eid, fallback
+from .emoji import e
 from .schedule import (
     KYIV,
     GroupSchedule,
@@ -55,38 +57,36 @@ from .yasno import Street, YasnoClient, YasnoError
 
 log = logging.getLogger(__name__)
 
-BTN_NOW = "Сейчас"
-BTN_TODAY = "Сегодня"
-BTN_TOMORROW = "Завтра"
-BTN_SETTINGS = "Настройки"
+DESIGN_VERSION = "v8-webapp"
+CLEAR_KEYBOARD = ReplyKeyboardRemove()
 
 
-def _menu_button(label: str, icon: str) -> KeyboardButton | str:
-    custom = eid(icon)
-    if custom:
-        return KeyboardButton(label, icon_custom_emoji_id=custom)
-    return f"{fallback(icon)} {label}"
+def webapp_info(config: Config) -> WebAppInfo | None:
+    if not config.webapp_url:
+        return None
+    return WebAppInfo(url=config.webapp_url)
 
 
-MENU = ReplyKeyboardMarkup(
-    [
-        [_menu_button(BTN_NOW, "bolt"), _menu_button(BTN_TODAY, "calendar")],
-        [_menu_button(BTN_TOMORROW, "calendar2"), _menu_button(BTN_SETTINGS, "gear")],
-    ],
-    resize_keyboard=True,
-)
+def open_app_keyboard(config: Config) -> InlineKeyboardMarkup | ReplyKeyboardRemove:
+    info = webapp_info(config)
+    if not info:
+        return CLEAR_KEYBOARD
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton(text="Открыть график", web_app=info)]]
+    )
 
-DESIGN_VERSION = "v7"
 
 HELP = (
     f"{e('bolt')}  <b>Светлобот</b>  {e('star')}\n"
-    f"<i>напоминания об отключениях · Киев</i>\n\n"
+    f"<i>график отключений · Киев</i>\n\n"
+    f"{e('sparkles')} кнопка меню / «Открыть график» — Mini App\n"
     f"{e('live')} /now   {e('calendar')} /today   {e('calendar2')} /tomorrow\n"
     f"{e('home')} /address   {e('swap')} /group   {e('bell')} /remind\n"
     f"{e('gear')} /settings   {e('sunrise')} /digest   /pause"
 )
 
 COMMANDS = [
+    BotCommand("app", "Открыть график (Mini App)"),
     BotCommand("now", "Есть ли свет сейчас и когда отключат"),
     BotCommand("today", "График на сегодня"),
     BotCommand("tomorrow", "График на завтра"),
@@ -158,7 +158,11 @@ async def load_group(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Grou
     services = svc(context)
     s = services.storage.get(update.effective_chat.id)
     if not s.grp:
-        await reply(update.effective_message, "Сначала укажите адрес: /address <i>улица дом</i>", reply_markup=MENU)
+        await reply(
+            update.effective_message,
+            "Сначала укажите адрес: /address <i>улица дом</i> — или откройте график и выберите дом там.",
+            reply_markup=open_app_keyboard(services.config),
+        )
         return None
     raw = await refresh(services)
     if raw is None:
@@ -179,14 +183,18 @@ async def cmd_now(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     now = datetime.now(KYIV)
     text = format_status_card(gs, now) + stale_note(svc(context))
-    await reply(update.effective_message, text, reply_markup=MENU)
+    await reply(update.effective_message, text, reply_markup=open_app_keyboard(svc(context).config))
 
 
 async def cmd_today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     gs = await load_group(update, context)
     if gs is not None:
         now = datetime.now(KYIV)
-        await reply(update.effective_message, format_day(gs, now.date(), now) + stale_note(svc(context)), reply_markup=MENU)
+        await reply(
+            update.effective_message,
+            format_day(gs, now.date(), now) + stale_note(svc(context)),
+            reply_markup=open_app_keyboard(svc(context).config),
+        )
 
 
 async def cmd_tomorrow(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -194,7 +202,28 @@ async def cmd_tomorrow(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if gs is not None:
         now = datetime.now(KYIV)
         text = format_day(gs, now.date() + timedelta(days=1), now)
-        await reply(update.effective_message, text + stale_note(svc(context)), reply_markup=MENU)
+        await reply(
+            update.effective_message,
+            text + stale_note(svc(context)),
+            reply_markup=open_app_keyboard(svc(context).config),
+        )
+
+
+async def cmd_app(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    config = svc(context).config
+    kb = open_app_keyboard(config)
+    if webapp_info(config) is None:
+        await reply(
+            update.effective_message,
+            "Mini App ещё не настроен: задайте <code>WEBAPP_URL</code> (публичный HTTPS URL сервиса).",
+            reply_markup=CLEAR_KEYBOARD,
+        )
+        return
+    await reply(
+        update.effective_message,
+        f"{e('sparkles')}  График по адресу — в Mini App.",
+        reply_markup=kb,
+    )
 
 
 # --- settings ------------------------------------------------------------------------------
@@ -226,24 +255,32 @@ def settings_text(s: ChatSettings) -> str:
     )
 
 
-def settings_keyboard(s: ChatSettings) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
+def settings_keyboard(s: ChatSettings, config: Config | None = None) -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    info = webapp_info(config) if config else None
+    if info is not None:
+        rows.append([InlineKeyboardButton("Открыть график", web_app=info)])
+    rows.append([InlineKeyboardButton("Сменить адрес", callback_data="addr")])
+    rows.append(
         [
-            [InlineKeyboardButton("Сменить адрес", callback_data="addr")],
-            [
-                InlineKeyboardButton("Пауза" if s.enabled else "Включить", callback_data="t:enabled"),
-                InlineKeyboardButton(
-                    "Без уведомл. о свете" if s.notify_restore else "Уведомлять о свете",
-                    callback_data="t:restore",
-                ),
-            ],
+            InlineKeyboardButton("Пауза" if s.enabled else "Включить", callback_data="t:enabled"),
+            InlineKeyboardButton(
+                "Без уведомл. о свете" if s.notify_restore else "Уведомлять о свете",
+                callback_data="t:restore",
+            ),
         ]
     )
+    return InlineKeyboardMarkup(rows)
 
 
 async def cmd_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    s = svc(context).storage.get(update.effective_chat.id)
-    await reply(update.effective_message, settings_text(s), reply_markup=settings_keyboard(s))
+    services = svc(context)
+    s = services.storage.get(update.effective_chat.id)
+    await reply(
+        update.effective_message,
+        settings_text(s),
+        reply_markup=settings_keyboard(s, services.config),
+    )
 
 
 async def cmd_remind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -343,7 +380,11 @@ async def cmd_group(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     s.house_id = None
     s.day_sigs = gs.signatures() if gs else {}
     services.storage.save(s)
-    await reply(update.effective_message, f"{e('check')}  Очередь: <b>{escape(arg)}</b>", reply_markup=MENU)
+    await reply(
+        update.effective_message,
+        f"{e('check')}  Очередь: <b>{escape(arg)}</b>",
+        reply_markup=open_app_keyboard(svc(context).config),
+    )
     await cmd_now(update, context)
 
 
@@ -451,7 +492,7 @@ async def save_address(
         now = datetime.now(KYIV)
         text += f"\n\n{format_status_card(gs, now)}"
     text += f"\n\n{e('clock')}  {fmt_leads(s.leads)}"
-    await reply(message, text, reply_markup=MENU)
+    await reply(message, text, reply_markup=open_app_keyboard(services.config))
 
 
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -477,7 +518,11 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         elif data == "t:restore":
             s.notify_restore = not s.notify_restore
         services.storage.save(s)
-        await query.edit_message_text(settings_text(s), parse_mode=ParseMode.HTML, reply_markup=settings_keyboard(s))
+        await query.edit_message_text(
+            settings_text(s),
+            parse_mode=ParseMode.HTML,
+            reply_markup=settings_keyboard(s, services.config),
+        )
     elif data.startswith("st:"):
         street_id = int(data.split(":")[1])
         house = context.user_data.get("pending_house")
@@ -505,7 +550,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     services = svc(context)
     s = services.storage.get(update.effective_chat.id)
     services.storage.save(s)
-    await reply(update.effective_message, HELP, reply_markup=MENU)
+    await reply(update.effective_message, HELP, reply_markup=open_app_keyboard(services.config))
     if s.grp:
         await cmd_now(update, context)
         return
@@ -518,17 +563,17 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await reply(update.effective_message, HELP, reply_markup=MENU)
+    await reply(update.effective_message, HELP, reply_markup=open_app_keyboard(svc(context).config))
 
 
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     text = (update.effective_message.text or "").strip()
+    # legacy reply-keyboard labels (на случай старой клавиатуры у пользователя)
     routes = {
-        BTN_NOW: cmd_now,
-        BTN_TODAY: cmd_today,
-        BTN_TOMORROW: cmd_tomorrow,
-        BTN_SETTINGS: cmd_settings,
-        # legacy Unicode labels (before icon_custom_emoji_id)
+        "Сейчас": cmd_now,
+        "Сегодня": cmd_today,
+        "Завтра": cmd_tomorrow,
+        "Настройки": cmd_settings,
         "⚡ Сейчас": cmd_now,
         "⚡️ Сейчас": cmd_now,
         "📅 Сегодня": cmd_today,
@@ -541,7 +586,11 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     elif context.user_data.get("awaiting_address") or parse_address(text):
         await setup_address(update.effective_message, context, text)
     else:
-        await reply(update.effective_message, "Не понял 🙂 Нажмите кнопку ниже или /help.", reply_markup=MENU)
+        await reply(
+            update.effective_message,
+            "Не понял 🙂 Откройте график кнопкой ниже или /help.",
+            reply_markup=open_app_keyboard(svc(context).config),
+        )
 
 
 # --- background jobs -----------------------------------------------------------------------
@@ -655,6 +704,15 @@ def build_application(config: Config) -> Application:
 
     async def post_init(app: Application) -> None:
         await app.bot.set_my_commands(COMMANDS)
+        info = webapp_info(config)
+        if info is not None:
+            await app.bot.set_chat_menu_button(
+                menu_button=MenuButtonWebApp(text="График", web_app=info)
+            )
+            log.info("Mini App menu button -> %s", config.webapp_url)
+        else:
+            await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+            log.warning("WEBAPP_URL не задан — Mini App кнопка меню отключена")
         await refresh(services, force=True)
 
     async def post_shutdown(app: Application) -> None:
@@ -672,7 +730,7 @@ def build_application(config: Config) -> Application:
 
     app.add_handler(TypeHandler(Update, gate), group=-1)
     for name, handler in {
-        "start": cmd_start, "help": cmd_help, "now": cmd_now, "today": cmd_today,
+        "start": cmd_start, "help": cmd_help, "app": cmd_app, "now": cmd_now, "today": cmd_today,
         "tomorrow": cmd_tomorrow, "address": cmd_address, "group": cmd_group,
         "remind": cmd_remind, "restore": cmd_restore, "digest": cmd_digest,
         "pause": cmd_pause, "resume": cmd_resume, "settings": cmd_settings,

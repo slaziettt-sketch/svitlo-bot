@@ -16,6 +16,16 @@ def _load_dotenv(path: Path = Path(".env")) -> None:
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
+def resolve_webapp_url() -> str | None:
+    explicit = (os.getenv("WEBAPP_URL") or "").strip().rstrip("/")
+    if explicit:
+        return explicit
+    domain = (os.getenv("RAILWAY_PUBLIC_DOMAIN") or "").strip()
+    if domain:
+        return f"https://{domain}"
+    return None
+
+
 @dataclass(frozen=True)
 class Config:
     token: str | None
@@ -24,12 +34,16 @@ class Config:
     poll_interval: int
     region_id: int
     dso_id: int
+    webapp_url: str | None = None
+    webapp_dev: bool = False
+    port: int = 8765
     allowed_user_ids: frozenset[int] = field(default_factory=frozenset)
 
     @classmethod
     def from_env(cls) -> "Config":
         _load_dotenv()
         allowed = os.getenv("ALLOWED_USER_IDS", "")
+        port_raw = os.getenv("PORT") or os.getenv("WEBAPP_PORT") or "8765"
         return cls(
             token=os.getenv("TELEGRAM_BOT_TOKEN") or None,
             default_address=os.getenv("DEFAULT_ADDRESS", "вул. Старосільська, 1У"),
@@ -37,5 +51,8 @@ class Config:
             poll_interval=max(60, int(os.getenv("POLL_INTERVAL", "300"))),
             region_id=int(os.getenv("YASNO_REGION_ID", "25")),
             dso_id=int(os.getenv("YASNO_DSO_ID", "902")),
+            webapp_url=resolve_webapp_url(),
+            webapp_dev=os.getenv("WEBAPP_DEV", "").strip().lower() in {"1", "true", "yes", "on"},
+            port=int(port_raw),
             allowed_user_ids=frozenset(int(x) for x in allowed.replace(" ", "").split(",") if x),
         )
