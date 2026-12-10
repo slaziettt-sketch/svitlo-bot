@@ -57,8 +57,20 @@ def premium_enabled() -> bool:
     return os.getenv("USE_PREMIUM_EMOJI", "1").strip().lower() not in {"0", "false", "no", "off"}
 
 
+def eid(name: str) -> str | None:
+    """Custom emoji id for keyboard icons, or None when premium is off."""
+    if not premium_enabled():
+        return None
+    value, _ = _IDS.get(name, ("", ""))
+    return value or None
+
+
+def fallback(name: str) -> str:
+    return _IDS.get(name, ("", "•"))[1]
+
+
 def e(name: str) -> str:
-    eid, fallback = _IDS.get(name, ("", "•"))
-    if not eid or not premium_enabled():
-        return fallback
-    return f'<tg-emoji emoji-id="{eid}">{fallback}</tg-emoji>'
+    custom_id, plain = _IDS.get(name, ("", "•"))
+    if not custom_id or not premium_enabled():
+        return plain
+    return f'<tg-emoji emoji-id="{custom_id}">{plain}</tg-emoji>'

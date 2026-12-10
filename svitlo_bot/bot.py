@@ -13,6 +13,7 @@ from telegram import (
     BotCommand,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    KeyboardButton,
     Message,
     ReplyKeyboardMarkup,
     Update,
@@ -33,7 +34,7 @@ from telegram.ext import (
 
 from .address import find_houses, find_streets, parse_address
 from .config import Config
-from .emoji import e
+from .emoji import e, eid, fallback
 from .schedule import (
     KYIV,
     GroupSchedule,
@@ -54,15 +55,28 @@ from .yasno import Street, YasnoClient, YasnoError
 
 log = logging.getLogger(__name__)
 
-BTN_NOW = "⚡ Сейчас"
-BTN_TODAY = "📅 Сегодня"
-BTN_TOMORROW = "📆 Завтра"
-BTN_SETTINGS = "⚙️ Настройки"
+BTN_NOW = "Сейчас"
+BTN_TODAY = "Сегодня"
+BTN_TOMORROW = "Завтра"
+BTN_SETTINGS = "Настройки"
+
+
+def _menu_button(label: str, icon: str) -> KeyboardButton | str:
+    custom = eid(icon)
+    if custom:
+        return KeyboardButton(label, icon_custom_emoji_id=custom)
+    return f"{fallback(icon)} {label}"
+
+
 MENU = ReplyKeyboardMarkup(
-    [[BTN_NOW, BTN_TODAY], [BTN_TOMORROW, BTN_SETTINGS]], resize_keyboard=True
+    [
+        [_menu_button(BTN_NOW, "bolt"), _menu_button(BTN_TODAY, "calendar")],
+        [_menu_button(BTN_TOMORROW, "calendar2"), _menu_button(BTN_SETTINGS, "gear")],
+    ],
+    resize_keyboard=True,
 )
 
-DESIGN_VERSION = "v6"
+DESIGN_VERSION = "v7"
 
 HELP = (
     f"{e('bolt')}  <b>Светлобот</b>  {e('star')}\n"
@@ -509,7 +523,19 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     text = (update.effective_message.text or "").strip()
-    routes = {BTN_NOW: cmd_now, BTN_TODAY: cmd_today, BTN_TOMORROW: cmd_tomorrow, BTN_SETTINGS: cmd_settings}
+    routes = {
+        BTN_NOW: cmd_now,
+        BTN_TODAY: cmd_today,
+        BTN_TOMORROW: cmd_tomorrow,
+        BTN_SETTINGS: cmd_settings,
+        # legacy Unicode labels (before icon_custom_emoji_id)
+        "⚡ Сейчас": cmd_now,
+        "⚡️ Сейчас": cmd_now,
+        "📅 Сегодня": cmd_today,
+        "📆 Завтра": cmd_tomorrow,
+        "📅 Завтра": cmd_tomorrow,
+        "⚙️ Настройки": cmd_settings,
+    }
     if text in routes:
         await routes[text](update, context)
     elif context.user_data.get("awaiting_address") or parse_address(text):
