@@ -203,7 +203,7 @@ def settings_text(s: ChatSettings) -> str:
     off = "выкл"
     return (
         f"{e('gear')} <b>Настройки</b>\n"
-        f"{e('home')} {address}\n"
+        f"{e('home')}  {address}\n"
         f"{e('bolt')} очередь <code>{escape(s.grp or '—')}</code>\n"
         f"{e('clock')} {fmt_leads(s.leads)}\n"
         f"{e('sparkles')} включение · <b>{on if s.notify_restore else off}</b>\n"
@@ -252,7 +252,7 @@ async def cmd_remind(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             return
         s.leads = leads[:12]
     storage.save(s)
-    await reply(update.effective_message, f"✅ Напоминания: {fmt_leads(s.leads)}.")
+    await reply(update.effective_message, f"{e('check')}  Напоминания: {fmt_leads(s.leads)}.")
 
 
 async def cmd_restore(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -267,7 +267,7 @@ async def cmd_restore(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         s.notify_restore = not s.notify_restore
     storage.save(s)
     state = "буду" if s.notify_restore else "не буду"
-    await reply(update.effective_message, f"✅ {state.capitalize()} сообщать, когда по графику должен вернуться свет.")
+    await reply(update.effective_message, f"{e('check')}  {state.capitalize()} сообщать, когда по графику должен вернуться свет.")
 
 
 async def cmd_digest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -283,7 +283,11 @@ async def cmd_digest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
             return
         s.digest_time = f"{int(m.group(1)):02d}:{m.group(2)}"
     storage.save(s)
-    text = f"✅ Утренняя сводка в {s.digest_time}." if s.digest_time else "✅ Утренняя сводка выключена."
+    text = (
+        f"{e('check')}  Утренняя сводка в {s.digest_time}."
+        if s.digest_time
+        else f"{e('check')}  Утренняя сводка выключена."
+    )
     await reply(update.effective_message, text)
 
 
@@ -325,7 +329,7 @@ async def cmd_group(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     s.house_id = None
     s.day_sigs = gs.signatures() if gs else {}
     services.storage.save(s)
-    await reply(update.effective_message, f"✅ Очередь установлена вручную: <b>{escape(arg)}</b>.", reply_markup=MENU)
+    await reply(update.effective_message, f"{e('check')}  Очередь: <b>{escape(arg)}</b>", reply_markup=MENU)
     await cmd_now(update, context)
 
 
@@ -426,7 +430,7 @@ async def save_address(
     services.storage.save(s)
 
     text = (
-        f"{e('check')} <b>Адрес</b> · {escape(street.name)}, <b>{escape(house_name)}</b>\n"
+        f"{e('check')}  {escape(street.name)}, <b>{escape(house_name)}</b>\n"
         f"{e('bolt')} очередь <code>{escape(group)}</code> {e('star')}"
     )
     if gs:
