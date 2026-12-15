@@ -19,12 +19,16 @@ def _load_dotenv(path: Path = Path(".env")) -> None:
 def resolve_webapp_url() -> str | None:
     """Public HTTPS origin for the Mini App, or None if not configured."""
     candidates: list[str] = []
-    explicit = (os.getenv("WEBAPP_URL") or "").strip().rstrip("/")
-    if explicit:
-        candidates.append(explicit)
-    domain = (os.getenv("RAILWAY_PUBLIC_DOMAIN") or "").strip().rstrip("/")
-    if domain:
-        candidates.append(domain if domain.startswith("https://") else f"https://{domain}")
+    for key in (
+        "WEBAPP_URL",
+        "RAILWAY_PUBLIC_DOMAIN",
+        "RAILWAY_STATIC_URL",
+        "RENDER_EXTERNAL_URL",
+    ):
+        raw = (os.getenv(key) or "").strip().rstrip("/")
+        if not raw:
+            continue
+        candidates.append(raw if raw.startswith("http") else f"https://{raw}")
     for url in candidates:
         if url.startswith("https://") and len(url) > len("https://"):
             return url

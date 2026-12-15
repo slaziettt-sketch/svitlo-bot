@@ -64,6 +64,7 @@ BTN_NOW = "Сейчас"
 BTN_TODAY = "Сегодня"
 BTN_TOMORROW = "Завтра"
 BTN_SETTINGS = "Настройки"
+BTN_APP = "График"
 
 
 def webapp_info(config: Config) -> WebAppInfo | None:
@@ -72,7 +73,10 @@ def webapp_info(config: Config) -> WebAppInfo | None:
     return WebAppInfo(url=config.webapp_url)
 
 
-def _menu_button(label: str, icon: str) -> KeyboardButton:
+def _menu_button(label: str, icon: str, *, web_app: WebAppInfo | None = None) -> KeyboardButton:
+    # Telegram: web_app and icon_custom_emoji_id cannot be combined on one button.
+    if web_app is not None:
+        return KeyboardButton(label, web_app=web_app)
     custom = eid(icon)
     if custom:
         return KeyboardButton(label, icon_custom_emoji_id=custom)
@@ -80,14 +84,15 @@ def _menu_button(label: str, icon: str) -> KeyboardButton:
 
 
 def menu_keyboard(config: Config | None = None) -> ReplyKeyboardMarkup:
-    """Bottom reply keyboard. Mini App opens from the side menu button."""
-    return ReplyKeyboardMarkup(
-        [
-            [_menu_button(BTN_NOW, "bolt"), _menu_button(BTN_TODAY, "calendar")],
-            [_menu_button(BTN_TOMORROW, "calendar2"), _menu_button(BTN_SETTINGS, "gear")],
-        ],
-        resize_keyboard=True,
-    )
+    """Bottom reply keyboard + Mini App button when WEBAPP_URL is set."""
+    info = webapp_info(config) if config else None
+    rows: list[list[KeyboardButton]] = [
+        [_menu_button(BTN_NOW, "bolt"), _menu_button(BTN_TODAY, "calendar")],
+        [_menu_button(BTN_TOMORROW, "calendar2"), _menu_button(BTN_SETTINGS, "gear")],
+    ]
+    if info is not None:
+        rows.append([_menu_button(BTN_APP, "sparkles", web_app=info)])
+    return ReplyKeyboardMarkup(rows, resize_keyboard=True)
 
 
 def open_app_keyboard(config: Config) -> InlineKeyboardMarkup | None:
@@ -99,10 +104,32 @@ def open_app_keyboard(config: Config) -> InlineKeyboardMarkup | None:
     )
 
 
+async def ensure_webapp_menu_button(bot: Any, config: Config, chat_id: int | None = None) -> bool:
+    """Set the left-of-input Mini App button (global and/or for one chat)."""
+    info = webapp_info(config)
+    try:
+        if info is not None:
+            await bot.set_chat_menu_button(
+                chat_id=chat_id,
+                menu_button=MenuButtonWebApp(text="График", web_app=info),
+            )
+            log.info("Mini App menu button set chat_id=%s url=%s", chat_id, config.webapp_url)
+            return True
+        await bot.set_chat_menu_button(chat_id=chat_id, menu_button=MenuButtonCommands())
+        log.warning(
+            "WEBAPP_URL не задан — слева будет обычное «Меню». "
+            "В Railway: Generate Domain + WEBAPP_URL=https://….up.railway.app"
+        )
+        return False
+    except TelegramError:
+        log.exception("set_chat_menu_button failed chat_id=%s", chat_id)
+        return False
+
+
 HELP = (
     f"{e('bolt')}  <b>Светлобот</b>  {e('star')}\n"
     f"<i>график отключений · Киев</i>\n\n"
-    f"{e('sparkles')} кнопка <b>График</b> слева от поля ввода — Mini App\n"
+    f"{e('sparkles')} <b>График</b> — слева от поля ввода или кнопка внизу\n"
     f"{e('live')} /now   {e('calendar')} /today   {e('calendar2')} /tomorrow\n"
     f"{e('home')} /address   {e('swap')} /group   {e('bell')} /remind\n"
     f"{e('gear')} /settings   {e('sunrise')} /digest   /pause"
@@ -572,7 +599,21 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     services = svc(context)
     s = services.storage.get(update.effective_chat.id)
     services.storage.save(s)
-    await reply(update.effective_message, HELP, reply_markup=menu_keyboard(services.config))
+    # Per-chat menu button — иначе у пользователя часто остаётся старое «Меню»
+    await ensure_webapp_menu_button(context.bot, services.config, update.effective_chat.id)
+    await ensure_webapp_menu_button(context.bot, services.config, None)
+    note = ""
+    if not services.config.webapp_url:
+        note = (
+            f"\n\n{e('warn')} Mini App не настроен: в Railway задайте "
+            f"<code>WEBAPP_URL=https://ваш-домен.up.railway.app</code> "
+            f"(Settings → Networking → Generate Domain)."
+        )
+    await reply(
+        update.effective_message,
+        HELP + note,
+        reply_markup=menu_keyboard(services.config),
+    )
     if s.grp:
         await cmd_now(update, context)
         return
@@ -735,18 +776,12 @@ def build_application(config: Config) -> Application:
             await app.bot.set_my_commands(COMMANDS)
         except TelegramError:
             log.exception("set_my_commands failed")
-        info = webapp_info(config)
-        try:
-            if info is not None:
-                await app.bot.set_chat_menu_button(
-                    menu_button=MenuButtonWebApp(text="График", web_app=info)
-                )
-                log.info("Mini App menu button -> %s", config.webapp_url)
-            else:
-                await app.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
-                log.warning("WEBAPP_URL не задан (нужен https://…) — Mini App кнопка меню отключена")
-        except TelegramError:
-            log.exception("set_chat_menu_button failed (проверьте WEBAPP_URL)")
+        await ensure_webapp_menu_button(app.bot, config, None)
+        if not config.webapp_url:
+            log.warning(
+                "WEBAPP_URL пуст — слева «Меню» вместо Mini App. "
+                "Railway: Generate Domain, затем WEBAPP_URL=https://….up.railway.app"
+            )
         await refresh(services, force=True)
 
     async def post_shutdown(app: Application) -> None:
