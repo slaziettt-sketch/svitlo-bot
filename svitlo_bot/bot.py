@@ -13,10 +13,11 @@ from telegram import (
     BotCommand,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    KeyboardButton,
     MenuButtonCommands,
     MenuButtonWebApp,
     Message,
-    ReplyKeyboardRemove,
+    ReplyKeyboardMarkup,
     Update,
     WebAppInfo,
 )
@@ -36,7 +37,7 @@ from telegram.ext import (
 
 from .address import find_houses, find_streets, parse_address
 from .config import Config
-from .emoji import e
+from .emoji import e, eid, fallback
 from .schedule import (
     KYIV,
     GroupSchedule,
@@ -57,8 +58,12 @@ from .yasno import Street, YasnoClient, YasnoError
 
 log = logging.getLogger(__name__)
 
-DESIGN_VERSION = "v8-webapp"
-CLEAR_KEYBOARD = ReplyKeyboardRemove()
+DESIGN_VERSION = "v9-menu+webapp"
+
+BTN_NOW = "Сейчас"
+BTN_TODAY = "Сегодня"
+BTN_TOMORROW = "Завтра"
+BTN_SETTINGS = "Настройки"
 
 
 def webapp_info(config: Config) -> WebAppInfo | None:
@@ -67,10 +72,28 @@ def webapp_info(config: Config) -> WebAppInfo | None:
     return WebAppInfo(url=config.webapp_url)
 
 
-def open_app_keyboard(config: Config) -> InlineKeyboardMarkup | ReplyKeyboardRemove:
+def _menu_button(label: str, icon: str) -> KeyboardButton:
+    custom = eid(icon)
+    if custom:
+        return KeyboardButton(label, icon_custom_emoji_id=custom)
+    return KeyboardButton(f"{fallback(icon)} {label}")
+
+
+def menu_keyboard(config: Config | None = None) -> ReplyKeyboardMarkup:
+    """Bottom reply keyboard. Mini App opens from the side menu button."""
+    return ReplyKeyboardMarkup(
+        [
+            [_menu_button(BTN_NOW, "bolt"), _menu_button(BTN_TODAY, "calendar")],
+            [_menu_button(BTN_TOMORROW, "calendar2"), _menu_button(BTN_SETTINGS, "gear")],
+        ],
+        resize_keyboard=True,
+    )
+
+
+def open_app_keyboard(config: Config) -> InlineKeyboardMarkup | None:
     info = webapp_info(config)
     if not info:
-        return CLEAR_KEYBOARD
+        return None
     return InlineKeyboardMarkup(
         [[InlineKeyboardButton(text="Открыть график", web_app=info)]]
     )
@@ -79,7 +102,7 @@ def open_app_keyboard(config: Config) -> InlineKeyboardMarkup | ReplyKeyboardRem
 HELP = (
     f"{e('bolt')}  <b>Светлобот</b>  {e('star')}\n"
     f"<i>график отключений · Киев</i>\n\n"
-    f"{e('sparkles')} кнопка меню / «Открыть график» — Mini App\n"
+    f"{e('sparkles')} кнопка <b>График</b> слева от поля ввода — Mini App\n"
     f"{e('live')} /now   {e('calendar')} /today   {e('calendar2')} /tomorrow\n"
     f"{e('home')} /address   {e('swap')} /group   {e('bell')} /remind\n"
     f"{e('gear')} /settings   {e('sunrise')} /digest   /pause"
@@ -161,7 +184,7 @@ async def load_group(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Grou
         await reply(
             update.effective_message,
             "Сначала укажите адрес: /address <i>улица дом</i> — или откройте график и выберите дом там.",
-            reply_markup=open_app_keyboard(services.config),
+            reply_markup=menu_keyboard(services.config),
         )
         return None
     raw = await refresh(services)
@@ -183,7 +206,7 @@ async def cmd_now(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     now = datetime.now(KYIV)
     text = format_status_card(gs, now) + stale_note(svc(context))
-    await reply(update.effective_message, text, reply_markup=open_app_keyboard(svc(context).config))
+    await reply(update.effective_message, text, reply_markup=menu_keyboard(svc(context).config))
 
 
 async def cmd_today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -193,7 +216,7 @@ async def cmd_today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await reply(
             update.effective_message,
             format_day(gs, now.date(), now) + stale_note(svc(context)),
-            reply_markup=open_app_keyboard(svc(context).config),
+            reply_markup=menu_keyboard(svc(context).config),
         )
 
 
@@ -205,24 +228,23 @@ async def cmd_tomorrow(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await reply(
             update.effective_message,
             text + stale_note(svc(context)),
-            reply_markup=open_app_keyboard(svc(context).config),
+            reply_markup=menu_keyboard(svc(context).config),
         )
 
 
 async def cmd_app(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     config = svc(context).config
-    kb = open_app_keyboard(config)
     if webapp_info(config) is None:
         await reply(
             update.effective_message,
             "Mini App ещё не настроен: задайте <code>WEBAPP_URL</code> (публичный HTTPS URL сервиса).",
-            reply_markup=CLEAR_KEYBOARD,
+            reply_markup=menu_keyboard(config),
         )
         return
     await reply(
         update.effective_message,
-        f"{e('sparkles')}  График по адресу — в Mini App.",
-        reply_markup=kb,
+        f"{e('sparkles')}  Откройте <b>График</b> — кнопка слева от поля ввода (как в других ботах).",
+        reply_markup=menu_keyboard(config),
     )
 
 
@@ -383,7 +405,7 @@ async def cmd_group(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await reply(
         update.effective_message,
         f"{e('check')}  Очередь: <b>{escape(arg)}</b>",
-        reply_markup=open_app_keyboard(svc(context).config),
+        reply_markup=menu_keyboard(svc(context).config),
     )
     await cmd_now(update, context)
 
@@ -492,7 +514,7 @@ async def save_address(
         now = datetime.now(KYIV)
         text += f"\n\n{format_status_card(gs, now)}"
     text += f"\n\n{e('clock')}  {fmt_leads(s.leads)}"
-    await reply(message, text, reply_markup=open_app_keyboard(services.config))
+    await reply(message, text, reply_markup=menu_keyboard(services.config))
 
 
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -550,7 +572,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     services = svc(context)
     s = services.storage.get(update.effective_chat.id)
     services.storage.save(s)
-    await reply(update.effective_message, HELP, reply_markup=open_app_keyboard(services.config))
+    await reply(update.effective_message, HELP, reply_markup=menu_keyboard(services.config))
     if s.grp:
         await cmd_now(update, context)
         return
@@ -563,17 +585,22 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await reply(update.effective_message, HELP, reply_markup=open_app_keyboard(svc(context).config))
+    await reply(update.effective_message, HELP, reply_markup=menu_keyboard(svc(context).config))
 
 
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     text = (update.effective_message.text or "").strip()
-    # legacy reply-keyboard labels (на случай старой клавиатуры у пользователя)
     routes = {
-        "Сейчас": cmd_now,
-        "Сегодня": cmd_today,
-        "Завтра": cmd_tomorrow,
-        "Настройки": cmd_settings,
+        BTN_NOW: cmd_now,
+        BTN_TODAY: cmd_today,
+        BTN_TOMORROW: cmd_tomorrow,
+        BTN_SETTINGS: cmd_settings,
+        # labels with unicode fallback when premium icons are off
+        f"{fallback('bolt')} {BTN_NOW}": cmd_now,
+        f"{fallback('calendar')} {BTN_TODAY}": cmd_today,
+        f"{fallback('calendar2')} {BTN_TOMORROW}": cmd_tomorrow,
+        f"{fallback('gear')} {BTN_SETTINGS}": cmd_settings,
+        # legacy keyboards
         "⚡ Сейчас": cmd_now,
         "⚡️ Сейчас": cmd_now,
         "📅 Сегодня": cmd_today,
@@ -588,8 +615,8 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     else:
         await reply(
             update.effective_message,
-            "Не понял 🙂 Откройте график кнопкой ниже или /help.",
-            reply_markup=open_app_keyboard(svc(context).config),
+            "Не понял 🙂 Нажмите кнопку внизу или /help.",
+            reply_markup=menu_keyboard(svc(context).config),
         )
 
 
