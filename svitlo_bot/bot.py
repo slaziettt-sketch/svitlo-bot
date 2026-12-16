@@ -200,7 +200,7 @@ async def remember_webapp_url(services: Services, url: str) -> None:
 HELP = (
     f"{e('bolt')}  <b>Светлобот</b>  {e('star')}\n"
     f"<i>график отключений · Киев</i>\n\n"
-    f"{e('sparkles')} <b>График</b> — слева от поля ввода или кнопка внизу\n"
+    f"{e('sparkles')} <b>График</b> — слева от поля ввода\n"
     f"{e('live')} /now   {e('calendar')} /today   {e('calendar2')} /tomorrow\n"
     f"{e('home')} /address   {e('swap')} /group   {e('bell')} /remind\n"
     f"{e('gear')} /settings   {e('sunrise')} /digest   /pause"
