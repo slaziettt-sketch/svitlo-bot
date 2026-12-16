@@ -1,8 +1,8 @@
 (() => {
   const tg = window.Telegram?.WebApp;
   if (tg) {
-    tg.ready();
-    tg.expand();
+    try { tg.ready(); } catch (_) {}
+    try { tg.expand(); } catch (_) {}
     try { tg.setHeaderColor("secondary_bg_color"); } catch (_) {}
     try { tg.setBackgroundColor("bg_color"); } catch (_) {}
   }
@@ -20,8 +20,31 @@
   const setupPanel = $("setupPanel");
   const errorPanel = $("errorPanel");
 
-  function initData() {
-    return tg?.initData || "";
+  function sleep(ms) {
+    return new Promise((r) => setTimeout(r, ms));
+  }
+
+  function readInitData() {
+    const live = window.Telegram?.WebApp?.initData || "";
+    if (live) {
+      try { sessionStorage.setItem("tg_initData", live); } catch (_) {}
+      return live;
+    }
+    try {
+      return sessionStorage.getItem("tg_initData") || "";
+    } catch (_) {
+      return "";
+    }
+  }
+
+  async function waitInitData(timeoutMs = 2500) {
+    const started = Date.now();
+    while (Date.now() - started < timeoutMs) {
+      const data = readInitData();
+      if (data) return data;
+      await sleep(100);
+    }
+    return readInitData();
   }
 
   async function api(path, options = {}) {
@@ -29,7 +52,7 @@
       { Accept: "application/json" },
       options.headers || {},
     );
-    const data = initData();
+    const data = readInitData() || (await waitInitData(800));
     if (data) headers["X-Telegram-Init-Data"] = data;
     const res = await fetch(path, { ...options, headers });
     const body = await res.json().catch(() => ({}));
@@ -147,20 +170,36 @@
       .replaceAll('"', "&quot;");
   }
 
+  function rememberAddressLocally(payload) {
+    if (!payload?.address && !payload?.group) return;
+    try {
+      localStorage.setItem(
+        "svitlo_address",
+        JSON.stringify({
+          address: payload.address || null,
+          group: payload.group || null,
+          savedAt: Date.now(),
+        }),
+      );
+    } catch (_) {}
+  }
+
   function render(data) {
     state.data = data;
     hideError();
     if (data.needs_address) {
       schedulePanel.hidden = true;
       setupPanel.hidden = false;
+      const hint = data.hint || data.default_address || "Старосільська 1";
       setHero(
         { state: "light", title: "Укажите адрес", detail: "Тогда покажем график очереди" },
-        data.default_address ? `подсказка: ${data.default_address}` : "",
+        `пример: ${hint}`,
       );
       return;
     }
     setupPanel.hidden = true;
     schedulePanel.hidden = false;
+    rememberAddressLocally(data);
     const addr = data.address || (data.preview_group ? `очередь ${data.group}` : "адрес не сохранён");
     setHero(data.status, `${addr} · очередь ${data.group}`);
     $("clock").textContent = data.now_hm || "";
@@ -174,11 +213,15 @@
   async function loadSchedule() {
     try {
       setHero({ title: "Загрузка…", detail: "забираю график YASNO" }, "");
+      const init = await waitInitData();
+      if (!init && !window.location.search.includes("dev=1")) {
+        throw new Error(
+          "Telegram не передал initData. Закройте окно и откройте снова кнопкой «График» слева от поля ввода (не через браузер).",
+        );
+      }
       const data = await api("/api/schedule");
       render(data);
-      if (tg?.MainButton) {
-        tg.MainButton.hide();
-      }
+      if (tg?.MainButton) tg.MainButton.hide();
     } catch (err) {
       showError(err.message || "Не удалось загрузить график");
     }
@@ -267,6 +310,7 @@
         }),
       });
       if (tg?.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
+      rememberAddressLocally(data);
       render(data);
     } catch (err) {
       $("setupError").hidden = false;
@@ -285,6 +329,6 @@
 
   loadSchedule();
   setInterval(() => {
-    if (state.data?.now_hm) loadSchedule();
+    if (state.data?.now_hm && readInitData()) loadSchedule();
   }, 60_000);
 })();

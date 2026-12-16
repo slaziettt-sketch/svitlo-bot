@@ -66,9 +66,11 @@ Telegram-бот + **Mini App** с графиком отключений по а�
 | `WEBAPP_URL` | `https://<ваш-сервис>.up.railway.app` (после генерации домена) |
 
 5. **Settings → Networking → Generate Domain** — нужен публичный HTTPS для Mini App.
-   Скопируйте URL в `WEBAPP_URL` (или положитесь на `RAILWAY_PUBLIC_DOMAIN`, если Railway его задаёт).
+   Скопируйте URL в `WEBAPP_URL` (например `https://….up.railway.app`). Без этого слева будет
+   обычное «Меню» вместо кнопки **График**.
 6. **Settings → Volumes** → New Volume → Mount Path: `/app/data`  
-   (чтобы настройки и очередь не пропали после перезапуска).
+   **Обязательно**, иначе после каждого деплоя адрес и настройки сбрасываются
+   (`DB_PATH=/app/data/bot.db`).
 7. Дождитесь Deploy → откройте **Logs**. Должны быть polling и `HTTP Mini App on …`.
 8. В Telegram напишите боту `/start` → кнопка **«Открыть график»** или пункт меню **График**.
 

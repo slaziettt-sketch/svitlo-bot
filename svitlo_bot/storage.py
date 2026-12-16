@@ -64,10 +64,13 @@ class Storage:
         # check_same_thread=False: bot jobs + Mini App HTTP share one connection.
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=NORMAL")
         self._lock = threading.Lock()
         with self._lock:
             self.db.executescript(SCHEMA)
             self.db.commit()
+        self.path = Path(path)
 
     def close(self) -> None:
         with self._lock:

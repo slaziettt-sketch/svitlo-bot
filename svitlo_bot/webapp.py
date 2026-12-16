@@ -22,6 +22,17 @@ log = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).resolve().parent / "webapp_static"
 
 
+def _public_origin(request: Request) -> str | None:
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+    if not host or host.startswith("127.") or "localhost" in host:
+        return None
+    proto = (request.headers.get("x-forwarded-proto") or "https").split(",")[0].strip() or "https"
+    if proto != "https":
+        # Telegram Mini Apps require HTTPS.
+        proto = "https"
+    return f"https://{host}".rstrip("/")
+
+
 class SameOriginWrites(BaseHTTPMiddleware):
     """Refuse cross-site state-changing requests (Sec-Fetch-Site)."""
 
@@ -33,9 +44,29 @@ class SameOriginWrites(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+class DiscoverWebAppUrl(BaseHTTPMiddleware):
+    """Learn Railway public HTTPS URL from the first real request and set menu button."""
+
+    def __init__(self, app: Any, services: Any) -> None:
+        super().__init__(app)
+        self.services = services
+
+    async def dispatch(self, request: Request, call_next: Callable) -> Response:
+        origin = _public_origin(request)
+        if origin:
+            from .bot import remember_webapp_url
+
+            try:
+                await remember_webapp_url(self.services, origin)
+            except Exception:
+                log.exception("Failed to remember webapp url %s", origin)
+        return await call_next(request)
+
+
 def _init_header(request: Request) -> str:
     return (
         request.headers.get("x-telegram-init-data")
+        or request.headers.get("x-telegram-init-data".title())  # some proxies
         or request.query_params.get("initData")
         or ""
     )
@@ -50,7 +81,6 @@ def create_web_app(services: Any) -> Starlette:
             return validate_init_data(_init_header(request), token)
         except InitDataError as exc:
             if config.webapp_dev:
-                # Local preview without Telegram — pretend to be chat 0.
                 from .tg_auth import InitData, WebAppUser
 
                 return InitData(user=WebAppUser(id=0, first_name="Dev"), auth_date=0, raw="")
@@ -61,7 +91,13 @@ def create_web_app(services: Any) -> Starlette:
         return not allowed or user_id in allowed or (config.webapp_dev and user_id == 0)
 
     async def health(_: Request) -> JSONResponse:
-        return JSONResponse({"ok": True, "service": "svitlo-bot"})
+        return JSONResponse(
+            {
+                "ok": True,
+                "service": "svitlo-bot",
+                "webapp_url": services.runtime_webapp_url or config.webapp_url,
+            }
+        )
 
     async def api_schedule(request: Request) -> JSONResponse:
         try:
@@ -81,6 +117,7 @@ def create_web_app(services: Any) -> Starlette:
                     "address": s.address,
                     "group": None,
                     "default_address": config.default_address,
+                    "hint": "Старосільська 1",
                 }
             )
 
@@ -188,5 +225,6 @@ def create_web_app(services: Any) -> Starlette:
 
     app = Starlette(routes=routes)
     app.add_middleware(SameOriginWrites)
+    app.add_middleware(DiscoverWebAppUrl, services=services)
     app.state.services = services
     return app
