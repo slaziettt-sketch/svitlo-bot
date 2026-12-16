@@ -6,7 +6,13 @@ from urllib.parse import urlencode
 
 import pytest
 
-from svitlo_bot.tg_auth import InitDataError, validate_init_data
+from svitlo_bot.tg_auth import (
+    InitDataError,
+    make_chat_link_params,
+    make_chat_webapp_url,
+    validate_chat_link,
+    validate_init_data,
+)
 
 
 def make_init_data(token: str, user: dict, auth_date: int | None = None) -> str:
@@ -34,4 +40,21 @@ def test_validate_init_data_bad_hash():
     raw = make_init_data(token, {"id": 1, "first_name": "X"}) + "dead"
     with pytest.raises(InitDataError):
         validate_init_data(raw, token)
+
+
+def test_signed_chat_link_roundtrip():
+    token = "123456:ABC"
+    params = make_chat_link_params(99, token)
+    data = validate_chat_link(params["uid"], params["exp"], params["sig"], token)
+    assert data.user.id == 99
+    url = make_chat_webapp_url("https://demo.up.railway.app", 99, token)
+    assert url.startswith("https://demo.up.railway.app/?")
+    assert "uid=99" in url
+
+
+def test_signed_chat_link_rejects_tamper():
+    token = "123456:ABC"
+    params = make_chat_link_params(99, token)
+    with pytest.raises(InitDataError):
+        validate_chat_link("100", params["exp"], params["sig"], token)
 

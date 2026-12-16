@@ -7,6 +7,27 @@
     try { tg.setBackgroundColor("bg_color"); } catch (_) {}
   }
 
+  const qs = new URLSearchParams(window.location.search);
+  const linkAuth = {
+    uid: qs.get("uid") || "",
+    exp: qs.get("exp") || "",
+    sig: qs.get("sig") || "",
+  };
+  if (linkAuth.uid && linkAuth.exp && linkAuth.sig) {
+    try {
+      sessionStorage.setItem("svitlo_link", JSON.stringify(linkAuth));
+    } catch (_) {}
+  } else {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem("svitlo_link") || "{}");
+      if (saved.uid && saved.exp && saved.sig) {
+        linkAuth.uid = saved.uid;
+        linkAuth.exp = saved.exp;
+        linkAuth.sig = saved.sig;
+      }
+    } catch (_) {}
+  }
+
   const state = {
     data: null,
     dayIndex: 0,
@@ -37,14 +58,24 @@
     }
   }
 
-  async function waitInitData(timeoutMs = 2500) {
+  async function waitInitData(timeoutMs = 1200) {
     const started = Date.now();
     while (Date.now() - started < timeoutMs) {
       const data = readInitData();
       if (data) return data;
-      await sleep(100);
+      await sleep(80);
     }
     return readInitData();
+  }
+
+  function withAuth(path) {
+    const url = new URL(path, window.location.origin);
+    if (linkAuth.uid && linkAuth.exp && linkAuth.sig) {
+      url.searchParams.set("uid", linkAuth.uid);
+      url.searchParams.set("exp", linkAuth.exp);
+      url.searchParams.set("sig", linkAuth.sig);
+    }
+    return url.pathname + url.search;
   }
 
   async function api(path, options = {}) {
@@ -52,9 +83,17 @@
       { Accept: "application/json" },
       options.headers || {},
     );
-    const data = readInitData() || (await waitInitData(800));
-    if (data) headers["X-Telegram-Init-Data"] = data;
-    const res = await fetch(path, { ...options, headers });
+    const initData = readInitData();
+    if (initData) {
+      headers["Authorization"] = `tma ${initData}`;
+      headers["X-Telegram-Init-Data"] = initData;
+    }
+    if (linkAuth.uid) {
+      headers["X-Svitlo-Uid"] = linkAuth.uid;
+      headers["X-Svitlo-Exp"] = linkAuth.exp;
+      headers["X-Svitlo-Sig"] = linkAuth.sig;
+    }
+    const res = await fetch(withAuth(path), { ...options, headers });
     const body = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
     return body;
@@ -132,15 +171,10 @@
       .map((s, i) => {
         const past = isToday && s.end <= nowMinutes;
         const now = isToday && s.start <= nowMinutes && nowMinutes < s.end;
-        const cls = [
-          "slot-row",
-          past ? "is-past" : "",
-          now ? "is-now" : "",
-        ]
+        const cls = ["slot-row", past ? "is-past" : "", now ? "is-now" : ""]
           .filter(Boolean)
           .join(" ");
-        const dot =
-          s.type === "Definite" ? "is-out" : "is-maybe";
+        const dot = s.type === "Definite" ? "is-out" : "is-maybe";
         return `
           <li class="${cls}" style="animation-delay:${0.04 * i}s">
             <span class="dot ${dot}"></span>
@@ -213,10 +247,10 @@
   async function loadSchedule() {
     try {
       setHero({ title: "Загрузка…", detail: "забираю график YASNO" }, "");
-      const init = await waitInitData();
-      if (!init && !window.location.search.includes("dev=1")) {
+      await waitInitData();
+      if (!readInitData() && !(linkAuth.uid && linkAuth.sig)) {
         throw new Error(
-          "Telegram не передал initData. Закройте окно и откройте снова кнопкой «График» слева от поля ввода (не через браузер).",
+          "Нет доступа к чату. Закройте окно, в боте нажмите /start, затем кнопку «График».",
         );
       }
       const data = await api("/api/schedule");
@@ -329,6 +363,6 @@
 
   loadSchedule();
   setInterval(() => {
-    if (state.data?.now_hm && readInitData()) loadSchedule();
+    if (state.data?.now_hm) loadSchedule();
   }, 60_000);
 })();

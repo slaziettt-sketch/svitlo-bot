@@ -15,7 +15,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from .schedule import KYIV, parse_group, schedule_payload
-from .tg_auth import InitDataError, validate_init_data
+from .tg_auth import InitDataError, validate_chat_link, validate_init_data
 from .yasno import YasnoError
 
 log = logging.getLogger(__name__)
@@ -26,10 +26,6 @@ def _public_origin(request: Request) -> str | None:
     host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
     if not host or host.startswith("127.") or "localhost" in host:
         return None
-    proto = (request.headers.get("x-forwarded-proto") or "https").split(",")[0].strip() or "https"
-    if proto != "https":
-        # Telegram Mini Apps require HTTPS.
-        proto = "https"
     return f"https://{host}".rstrip("/")
 
 
@@ -63,13 +59,25 @@ class DiscoverWebAppUrl(BaseHTTPMiddleware):
         return await call_next(request)
 
 
-def _init_header(request: Request) -> str:
-    return (
+def _auth_from_request(request: Request, token: str):
+    """Accept Telegram initData OR signed uid/exp/sig link (works when initData is empty)."""
+    auth = request.headers.get("authorization") or ""
+    init = (
         request.headers.get("x-telegram-init-data")
-        or request.headers.get("x-telegram-init-data".title())  # some proxies
+        or (auth[4:].strip() if auth.lower().startswith("tma ") else "")
         or request.query_params.get("initData")
         or ""
     )
+    if init:
+        return validate_init_data(init, token)
+
+    uid = request.query_params.get("uid") or request.headers.get("x-svitlo-uid") or ""
+    exp = request.query_params.get("exp") or request.headers.get("x-svitlo-exp") or ""
+    sig = request.query_params.get("sig") or request.headers.get("x-svitlo-sig") or ""
+    if uid and exp and sig:
+        return validate_chat_link(uid, exp, sig, token)
+
+    raise InitDataError("нет initData")
 
 
 def create_web_app(services: Any) -> Starlette:
@@ -78,7 +86,7 @@ def create_web_app(services: Any) -> Starlette:
     def _auth(request: Request):
         token = config.token or ""
         try:
-            return validate_init_data(_init_header(request), token)
+            return _auth_from_request(request, token)
         except InitDataError as exc:
             if config.webapp_dev:
                 from .tg_auth import InitData, WebAppUser

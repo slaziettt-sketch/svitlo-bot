@@ -38,6 +38,7 @@ from telegram.ext import (
 from .address import find_houses, find_streets, parse_address
 from .config import Config
 from .emoji import e, eid, fallback
+from .tg_auth import make_chat_webapp_url
 from .schedule import (
     KYIV,
     GroupSchedule,
@@ -67,15 +68,24 @@ BTN_SETTINGS = "Настройки"
 BTN_APP = "График"
 
 
-def webapp_info(source: Services | Config | str | None) -> WebAppInfo | None:
+def webapp_info(
+    source: Services | Config | str | None,
+    *,
+    chat_id: int | None = None,
+) -> WebAppInfo | None:
     if isinstance(source, str):
         url = source
+        token = None
     elif source is None:
-        url = None
+        url, token = None, None
+    elif isinstance(source, Config):
+        url, token = source.webapp_url, source.token
     else:
-        url = effective_webapp_url(source)
+        url, token = effective_webapp_url(source), source.config.token
     if not url:
         return None
+    if chat_id is not None and token:
+        url = make_chat_webapp_url(url, chat_id, token)
     return WebAppInfo(url=url)
 
 
@@ -89,9 +99,13 @@ def _menu_button(label: str, icon: str, *, web_app: WebAppInfo | None = None) ->
     return KeyboardButton(f"{fallback(icon)} {label}")
 
 
-def menu_keyboard(source: Services | Config | None = None) -> ReplyKeyboardMarkup:
+def menu_keyboard(
+    source: Services | Config | None = None,
+    *,
+    chat_id: int | None = None,
+) -> ReplyKeyboardMarkup:
     """Bottom reply keyboard + Mini App button when webapp URL is known."""
-    info = webapp_info(source) if source else None
+    info = webapp_info(source, chat_id=chat_id) if source else None
     rows: list[list[KeyboardButton]] = [
         [_menu_button(BTN_NOW, "bolt"), _menu_button(BTN_TODAY, "calendar")],
         [_menu_button(BTN_TOMORROW, "calendar2"), _menu_button(BTN_SETTINGS, "gear")],
@@ -101,13 +115,22 @@ def menu_keyboard(source: Services | Config | None = None) -> ReplyKeyboardMarku
     return ReplyKeyboardMarkup(rows, resize_keyboard=True)
 
 
-def open_app_keyboard(source: Services | Config) -> InlineKeyboardMarkup | None:
-    info = webapp_info(source)
+def open_app_keyboard(
+    source: Services | Config,
+    *,
+    chat_id: int | None = None,
+) -> InlineKeyboardMarkup | None:
+    info = webapp_info(source, chat_id=chat_id)
     if not info:
         return None
     return InlineKeyboardMarkup(
         [[InlineKeyboardButton(text="Открыть график", web_app=info)]]
     )
+
+
+def reply_menu(update: Update, source: Services | Config) -> ReplyKeyboardMarkup:
+    chat = update.effective_chat
+    return menu_keyboard(source, chat_id=chat.id if chat else None)
 
 
 # Copyable example — long-press in Telegram copies the address.
@@ -129,25 +152,26 @@ async def ensure_webapp_menu_button(
     force: bool = False,
 ) -> bool:
     """Replace the left «Меню» with Mini App button «График»."""
-    url = effective_webapp_url(source) if not isinstance(source, str) else source
-    info = webapp_info(source)
+    base = effective_webapp_url(source)
+    # Per-chat signed URL so Mini App auth works without Telegram initData.
+    info = webapp_info(source, chat_id=chat_id)
     services = source if isinstance(source, Services) else None
+    applied_key = f"{base}:{chat_id}" if chat_id is not None else base
     try:
-        if info is not None and url:
+        if info is not None and base:
             if (
                 services is not None
                 and not force
-                and chat_id is None
-                and services._menu_url_applied == url
+                and services._menu_url_applied == applied_key
             ):
                 return True
             await bot.set_chat_menu_button(
                 chat_id=chat_id,
                 menu_button=MenuButtonWebApp(text="График", web_app=info),
             )
-            if services is not None and chat_id is None:
-                services._menu_url_applied = url
-            log.info("Mini App menu button set chat_id=%s url=%s", chat_id, url)
+            if services is not None:
+                services._menu_url_applied = applied_key
+            log.info("Mini App menu button set chat_id=%s url=%s", chat_id, info.url)
             return True
         await bot.set_chat_menu_button(chat_id=chat_id, menu_button=MenuButtonCommands())
         log.warning(
@@ -267,7 +291,7 @@ async def load_group(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Grou
         await reply(
             update.effective_message,
             "Сначала укажите адрес: /address <i>улица дом</i> — или откройте график и выберите дом там.",
-            reply_markup=menu_keyboard(services),
+            reply_markup=reply_menu(update, services),
         )
         return None
     raw = await refresh(services)
@@ -289,7 +313,7 @@ async def cmd_now(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     now = datetime.now(KYIV)
     text = format_status_card(gs, now) + stale_note(svc(context))
-    await reply(update.effective_message, text, reply_markup=menu_keyboard(svc(context)))
+    await reply(update.effective_message, text, reply_markup=reply_menu(update, svc(context)))
 
 
 async def cmd_today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -299,7 +323,7 @@ async def cmd_today(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await reply(
             update.effective_message,
             format_day(gs, now.date(), now) + stale_note(svc(context)),
-            reply_markup=menu_keyboard(svc(context)),
+            reply_markup=reply_menu(update, svc(context)),
         )
 
 
@@ -311,7 +335,7 @@ async def cmd_tomorrow(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await reply(
             update.effective_message,
             text + stale_note(svc(context)),
-            reply_markup=menu_keyboard(svc(context)),
+            reply_markup=reply_menu(update, svc(context)),
         )
 
 
@@ -323,13 +347,13 @@ async def cmd_app(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             update.effective_message,
             "Mini App ещё поднимается: откройте публичный домен сервиса один раз "
             "или задайте <code>WEBAPP_URL=https://….up.railway.app</code>, затем /start.",
-            reply_markup=menu_keyboard(services),
+            reply_markup=reply_menu(update, services),
         )
         return
     await reply(
         update.effective_message,
         f"{e('sparkles')}  Откройте <b>График</b> — кнопка слева от поля ввода.",
-        reply_markup=menu_keyboard(services),
+        reply_markup=reply_menu(update, services),
     )
 
 
@@ -362,9 +386,14 @@ def settings_text(s: ChatSettings) -> str:
     )
 
 
-def settings_keyboard(s: ChatSettings, source: Services | Config | None = None) -> InlineKeyboardMarkup:
+def settings_keyboard(
+    s: ChatSettings,
+    source: Services | Config | None = None,
+    *,
+    chat_id: int | None = None,
+) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
-    info = webapp_info(source) if source else None
+    info = webapp_info(source, chat_id=chat_id) if source else None
     if info is not None:
         rows.append([InlineKeyboardButton("Открыть график", web_app=info)])
     rows.append([InlineKeyboardButton("Сменить адрес", callback_data="addr")])
@@ -386,7 +415,7 @@ async def cmd_settings(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     await reply(
         update.effective_message,
         settings_text(s),
-        reply_markup=settings_keyboard(s, services),
+        reply_markup=settings_keyboard(s, services, chat_id=update.effective_chat.id),
     )
 
 
@@ -490,7 +519,7 @@ async def cmd_group(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await reply(
         update.effective_message,
         f"{e('check')}  Очередь: <b>{escape(arg)}</b>",
-        reply_markup=menu_keyboard(svc(context)),
+        reply_markup=reply_menu(update, svc(context)),
     )
     await cmd_now(update, context)
 
@@ -595,7 +624,7 @@ async def save_address(
         now = datetime.now(KYIV)
         text += f"\n\n{format_status_card(gs, now)}"
     text += f"\n\n{e('clock')}  {fmt_leads(s.leads)}"
-    await reply(message, text, reply_markup=menu_keyboard(services))
+    await reply(message, text, reply_markup=menu_keyboard(services, chat_id=message.chat_id))
 
 
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -624,7 +653,7 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         await query.edit_message_text(
             settings_text(s),
             parse_mode=ParseMode.HTML,
-            reply_markup=settings_keyboard(s, services),
+            reply_markup=settings_keyboard(s, services, chat_id=message.chat_id),
         )
     elif data.startswith("st:"):
         street_id = int(data.split(":")[1])
@@ -667,7 +696,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await reply(
         update.effective_message,
         HELP + note,
-        reply_markup=menu_keyboard(services),
+        reply_markup=reply_menu(update, services),
     )
     if s.grp:
         await cmd_now(update, context)
@@ -681,7 +710,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await reply(update.effective_message, HELP, reply_markup=menu_keyboard(svc(context)))
+    await reply(update.effective_message, HELP, reply_markup=reply_menu(update, svc(context)))
 
 
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -712,7 +741,7 @@ async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await reply(
             update.effective_message,
             "Не понял 🙂 Нажмите кнопку внизу или /help.",
-            reply_markup=menu_keyboard(svc(context)),
+            reply_markup=reply_menu(update, svc(context)),
         )
 
 
