@@ -104,15 +104,15 @@ def menu_keyboard(
     *,
     chat_id: int | None = None,
 ) -> ReplyKeyboardMarkup:
-    """Bottom reply keyboard + Mini App button when webapp URL is known."""
-    info = webapp_info(source, chat_id=chat_id) if source else None
-    rows: list[list[KeyboardButton]] = [
-        [_menu_button(BTN_NOW, "bolt"), _menu_button(BTN_TODAY, "calendar")],
-        [_menu_button(BTN_TOMORROW, "calendar2"), _menu_button(BTN_SETTINGS, "gear")],
-    ]
-    if info is not None:
-        rows.append([_menu_button(BTN_APP, "sparkles", web_app=info)])
-    return ReplyKeyboardMarkup(rows, resize_keyboard=True)
+    """Bottom reply keyboard. Mini App opens from the side «График» button only."""
+    del source, chat_id  # kept for call-site compatibility; side menu carries the web app
+    return ReplyKeyboardMarkup(
+        [
+            [_menu_button(BTN_NOW, "bolt"), _menu_button(BTN_TODAY, "calendar")],
+            [_menu_button(BTN_TOMORROW, "calendar2"), _menu_button(BTN_SETTINGS, "gear")],
+        ],
+        resize_keyboard=True,
+    )
 
 
 def open_app_keyboard(
